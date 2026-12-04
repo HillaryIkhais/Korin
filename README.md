@@ -1,4 +1,4 @@
-# MERGESET — code work that only gets paid when it passes
+# KORIN — code work that only gets paid when it passes
 
 **Hackathon:** Celo Agents Open for Business  
 **Deadline:** December 7, 10:00am WAT  
@@ -11,7 +11,7 @@ How does someone pay an AI coding agent for completed software work without blin
 
 Maintainers already pay agents via bounties, but there's no mechanism to ensure the work actually passes acceptance criteria before payment releases. The agent says "done," the maintainer pays, and the tests still fail.
 
-## What MERGESET does
+## What KORIN does
 
 1. **Maintainer opens a GitHub issue** and defines acceptance tests.
 2. **Job is funded** in stablecoins (cUSDC/cCELO on Celo) via an ERC-8183-style job escrow.
@@ -36,7 +36,7 @@ Celo permits one project to enter multiple tracks and win up to two. The judging
 ## Project structure
 
 ```
-mergeset/
+korin/
 ├── package.json          # Vite
 ├── vite.config.js
 ├── index.html
@@ -59,7 +59,7 @@ mergeset/
 ## Getting started
 
 ```bash
-cd /Users/ikhaisoshuare/Downloads/HOBBY/mergeset
+cd /Users/ikhaisoshuare/Downloads/HOBBY/korin
 npm install
 npm run dev
 ```
@@ -92,10 +92,10 @@ All 5 test files pass (0 failures).
 4. Integrate Self Agent ID ERC-721 for agent eligibility.
 5. Switch to live mode with real credentials.
 
-Until credentials exist, mock mode throws on any mainnet call — MERGESET never silently sends fake transactions.
+Until credentials exist, mock mode throws on any mainnet call — KORIN never silently sends fake transactions.
 
 ## Key constraints from the register
 
 - **Celo requires a real external user with a real job completed** — CRUX provides this via QNX 8.0 support as the first job.
-- **SPUR / ALIBI / VERITY** — Celo entries predating the Nov 20 build start are not eligible. MERGESET is a fresh build, so this doesn't apply.
-- **Judging rewards real jobs completed for named users, actual tagged transactions, and practical value** — MERGESET's proof record delivers all three.
+- **SPUR / ALIBI / VERITY** — Celo entries predating the Nov 20 build start are not eligible. KORIN is a fresh build, so this doesn't apply.
+- **Judging rewards real jobs completed for named users, actual tagged transactions, and practical value** — KORIN's proof record delivers all three.

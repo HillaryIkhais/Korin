@@ -1,5 +1,5 @@
 /**
- * x402-payment.js — x402 payment protocol for MERGESET Self Agent ID track.
+ * x402-payment.js — x402 payment protocol for KORIN Self Agent ID track.
  *
  * The Self track requires verified-agent payment via x402: the agent presents
  * a valid Self Agent ID (ERC-721), receives a payment payload, and the client
@@ -42,8 +42,8 @@ export function createX402Payment(params) {
     network: 'celo',
     payTo: params.payTo,
     maxAmount: String(params.amount),
-    resource: `mergeset://job/${params.jobId}`,
-    description: `MERGESET job ${params.jobId} — CI-gated agent payment`,
+    resource: `korin://job/${params.jobId}`,
+    description: `KORIN job ${params.jobId} — CI-gated agent payment`,
     mimeType: 'application/json',
     ext: {
       agentIdProof: params.agentIdProof,

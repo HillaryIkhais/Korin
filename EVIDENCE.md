@@ -1,4 +1,4 @@
-# MERGESET — Evidence Package
+# KORIN — Evidence Package
 
 ## Submission deadline: December 7, 10:00am WAT (Celo)
 
@@ -22,7 +22,7 @@ Record a full demonstration showing:
 Record a demonstration showing:
 - [ ] Trusted acceptance workflow hash recorded at funding time
 - [ ] Agent submits PR that modifies the acceptance workflow
-- [ ] MERGESET detects workflow tampering → payment refused
+- [ ] KORIN detects workflow tampering → payment refused
 - [ ] Valid submission passes → payment released
 
 ### 3. Exact-commit verification

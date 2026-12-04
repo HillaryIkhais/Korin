@@ -1,5 +1,5 @@
 /**
- * altana-wallet.js — Bounded Altana session wallet for MERGESET agents.
+ * altana-wallet.js — Bounded Altana session wallet for KORIN agents.
  *
  * The agent works under a spending-capped Altana wallet with an approved
  * recipient and expiry. This prevents the agent from spending beyond the

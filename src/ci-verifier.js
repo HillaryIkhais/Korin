@@ -1,5 +1,5 @@
 /**
- * ci-verifier.js — Adversarial CI evaluation for MERGESET jobs.
+ * ci-verifier.js — Adversarial CI evaluation for KORIN jobs.
  *
  * The evaluator is independent of both the employer and the agent. It binds
  * CI evaluation to the exact commit SHA, verifies the trusted acceptance

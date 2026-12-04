@@ -1,5 +1,5 @@
 /**
- * escrow.js — ERC-8183-style job escrow for MERGESET.
+ * escrow.js — ERC-8183-style job escrow for KORIN.
  *
  * A maintainer funds a job tied to a GitHub issue with acceptance tests.
  * A coding agent works under a bounded Altana session wallet and submits a PR.

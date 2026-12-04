@@ -1,5 +1,5 @@
 /**
- * erc8004-registration.js — ERC-8004 identity registration for MERGESET.
+ * erc8004-registration.js — ERC-8004 identity registration for KORIN.
  *
  * ERC-8004 defines a self-sovereign identity layer for GitHub issue-based
  * job escrow. Workers register their identity once; employers can verify

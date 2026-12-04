@@ -1,5 +1,5 @@
 /**
- * main.js — MERGESET application orchestration (adversarial CI verification).
+ * main.js — KORIN application orchestration (adversarial CI verification).
  *
  * Core product: code work that only gets paid when it passes acceptance CI.
  * Wires together:

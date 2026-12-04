@@ -1,5 +1,5 @@
 /**
- * agent-id.js — Self Agent ID integration for MERGESET.
+ * agent-id.js — Self Agent ID integration for KORIN.
  *
  * Restricts the paid repair service to human-backed agents. Only agents
  * holding a valid Self Agent ID (ERC-721) may be assigned to a job.

@@ -1,5 +1,5 @@
 /**
- * reconcile.js — Payment reconciliation and proof record for MERGESET.
+ * reconcile.js — Payment reconciliation and proof record for KORIN.
  *
  * Produces the transaction-backed evidence that payment was released only
  * after CI passed, or refunded when CI failed / the job expired.
