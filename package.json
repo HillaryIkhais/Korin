@@ -1,0 +1,16 @@
+{
+  "name": "mergeset",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MERGESET — code work that only gets paid when it passes. GitHub issue escrow with acceptance tests, CI-gated payment, Altana bounded agent wallet, Self Agent ID restriction. Celo hackathon entry.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "vite": "^7.3.8"
+  },
+  "type": "module"
+}

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MERGESET — code work that only gets paid when it passes</title>
+  <link rel="stylesheet" href="src/style.css" />
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <div class="logo">MERGESET<span> · Celo job escrow</span></div>
+      <div class="tagline">CI-gated agent payment · ERC-8183 escrow · Altana bounded wallet · Self Agent ID</div>
+    </div>
+    <div class="status">
+      <span id="mode-dot" class="dot mock">● MOCK</span>
+      <span id="mode-label">Mock (fixtures, no mainnet)</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <button id="connect-btn" class="btn">Connect Celo</button>
+      <button id="create-btn" class="btn primary">Create job from issue</button>
+      <button id="refresh-btn" class="btn">Reset</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast"></div>
+
+  <main>
+    <div class="connect-bar">
+      <strong>How MERGESET works:</strong>
+      <ol style="margin:0;padding-left:18px;font-size:12px;color:var(--text-muted)">
+        <li>Maintainer opens a GitHub issue and defines acceptance tests.</li>
+        <li>Job is funded in stablecoins (cUSDC/cCELO on Celo).</li>
+        <li>A coding agent works under a bounded Altana session wallet.</li>
+        <li>Agent submits a PR with commit hash; independent evaluator runs CI.</li>
+        <li>Passing checks release payment. Failed or expired work triggers refund.</li>
+      </ol>
+      <p style="font-size:11px;color:var(--text-muted);margin-top:8px">
+        Default mode is <strong>mock</strong> (deterministic fixtures, no mainnet). Switch to live only with real Celo credentials and Altana configuration.
+      </p>
+    </div>
+
+    <section>
+      <h2 class="section-title"><span class="icon">📋</span>Active jobs</h2>
+      <div id="jobs-table"></div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">⚖️</span>Create job from GitHub issue</h2>
+      <div id="create-form"></div>
+    </section>
+
+    <section id="evidence-section">
+      <h2 class="section-title"><span class="icon">🔐</span>Evidence record</h2>
+      <div id="evidence-box"></div>
+    </section>
+  </main>
+
+  <div class="hint">
+    MERGESET is a product-demo build for the Celo Agents Open for Business hackathon (closes Dec 7, 10:00am WAT).
+    It protects maintainers from paying for incomplete agent work — payment releases only when acceptance CI passes.
+    Live mainnet signing requires Celo credentials + Altana configuration (see src/altana-wallet.js, src/escrow.js).
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
