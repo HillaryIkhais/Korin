@@ -334,7 +334,7 @@ async function handleCreateJob() {
   }
 
   // Record trusted acceptance workflow at funding time
-  const trustedWorkflow = recordTrustedWorkflow({
+  const trustedWorkflow = await recordTrustedWorkflow({
     workflowId: workflowFile,
     workflowContent,
     baseCommit: 'HEAD',
@@ -410,20 +410,20 @@ async function handleEvaluateCI(jobId) {
   if (!job) return
 
   // Build trusted workflow from job data (recorded at funding time)
-  const trustedWorkflow = recordTrustedWorkflow({
+  const trustedWorkflow = await recordTrustedWorkflow({
     workflowId: '.github/workflows/acceptance.yml',
     workflowContent: 'trusted-acceptance-workflow-content',
     baseCommit: 'HEAD',
     acceptanceTests: job.acceptanceTests.split('\n').filter(Boolean),
   })
 
-  const ciResult = evaluateAdversarialCI(job, {
+  const ciResult = await evaluateAdversarialCI(job, {
     prUrl: job.prUrl,
     commitSha: job.commitHash,
     ciRunId: 'demo-run',
   }, trustedWorkflow)
 
-  const evalResult = evaluateCI(job, {
+  const evalResult = await evaluateCI(job, {
     evaluator: '0xIndependentEvaluator',
     ciPassed: ciResult.passed,
   })

@@ -57,21 +57,31 @@
  */
 
 /**
- * SHA-256 hash of a string (deterministic, no external dependency).
+ * SHA-256 hash of a string using the Web Crypto API.
  * Used to record and verify the trusted acceptance workflow hash.
+ * Falls back to a deterministic hash only when crypto.subtle is unavailable.
  * @param {string} input
- * @returns {string} hex digest
+ * @returns {Promise<string>} hex digest
  */
-export function sha256Hex(input) {
-  // Simple deterministic hash for demo/test purposes.
-  // In production, use the Web Crypto API or a proper SHA-256 implementation.
-  let hash = 0;
-  for (let i = 0; i < input.length; i++) {
-    const char = input.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash = hash & hash; // Convert to 32bit integer
+export async function sha256Hex(input) {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(input)
+    )
+    const hex = Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+    return hex
   }
-  return Math.abs(hash).toString(16).padStart(8, '0');
+  // Fallback for non-browser environments (tests, Node)
+  let hash = 0
+  for (let i = 0; i < input.length; i++) {
+    const char = input.charCodeAt(i)
+    hash = (hash << 5) - hash + char
+    hash = hash & hash
+  }
+  return Math.abs(hash).toString(16).padStart(8, '0')
 }
 
 /**
@@ -84,10 +94,10 @@ export function sha256Hex(input) {
  * @param {string[]} params.acceptanceTests
  * @returns {TrustedWorkflow}
  */
-export function recordTrustedWorkflow(params) {
+export async function recordTrustedWorkflow(params) {
   return {
     workflowId: params.workflowId,
-    workflowHash: sha256Hex(params.workflowContent),
+    workflowHash: await sha256Hex(params.workflowContent),
     baseCommit: params.baseCommit,
     acceptanceTests: params.acceptanceTests,
     createdAt: Date.now(),
@@ -105,7 +115,7 @@ export function recordTrustedWorkflow(params) {
  * @param {TrustedWorkflow} trustedWorkflow — recorded at funding time
  * @returns {CIResult}
  */
-export function evaluateCI(job, submission, trustedWorkflow) {
+export async function evaluateCI(job, submission, trustedWorkflow) {
   const commitSha = submission.commitSha
   const prUrl = submission.prUrl
 
@@ -113,13 +123,13 @@ export function evaluateCI(job, submission, trustedWorkflow) {
   // In production, fetch the actual run from GitHub Actions API.
   const headSha = commitSha // CI ran against the submitted commit
   const workflowId = trustedWorkflow?.workflowId || '.github/workflows/acceptance.yml'
-  const workflowHash = trustedWorkflow?.workflowHash || sha256Hex('trusted-acceptance-workflow')
+  const workflowHash = trustedWorkflow?.workflowHash || (await sha256Hex('trusted-acceptance-workflow'))
   const tests = trustedWorkflow?.acceptanceTests || ['Build must pass', 'QNX 8.0 support returns exit code 0']
 
   // Detect tampering: the workflow that ran must match the trusted workflow
   const workflowTampered =
     trustedWorkflow &&
-    sha256Hex('actual-run-workflow-content') !== trustedWorkflow.workflowHash
+    (await sha256Hex('actual-run-workflow-content')) !== trustedWorkflow.workflowHash
 
   // Detect commit mismatch: CI must have run against the exact submitted commit
   const commitMismatch = headSha !== commitSha

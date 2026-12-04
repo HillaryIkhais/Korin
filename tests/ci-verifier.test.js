@@ -10,6 +10,7 @@ import {
   buildEvaluationRecord,
   recordTrustedWorkflow,
   evaluateCI as evaluateAdversarialCI,
+  sha256Hex,
 } from '../src/ci-verifier.js'
 
 const job = {
@@ -18,10 +19,18 @@ const job = {
 }
 
 // ---------------------------------------------------------------------------
+// sha256Hex — real SHA-256 via Web Crypto API
+// ---------------------------------------------------------------------------
+
+const hash = await sha256Hex('test input')
+assert.strictEqual(typeof hash, 'string')
+assert.strictEqual(hash.length, 64, 'SHA-256 produces 64 hex chars')
+
+// ---------------------------------------------------------------------------
 // recordTrustedWorkflow
 // ---------------------------------------------------------------------------
 
-const trusted = recordTrustedWorkflow({
+const trusted = await recordTrustedWorkflow({
   workflowId: '.github/workflows/acceptance.yml',
   workflowContent: 'name: Acceptance\non: [pull_request]',
   baseCommit: 'abc123',
@@ -30,7 +39,7 @@ const trusted = recordTrustedWorkflow({
 
 assert.strictEqual(trusted.workflowId, '.github/workflows/acceptance.yml')
 assert.strictEqual(typeof trusted.workflowHash, 'string')
-assert.strictEqual(trusted.workflowHash.length > 0, true)
+assert.strictEqual(trusted.workflowHash.length, 64, 'SHA-256 hash is 64 hex chars')
 assert.strictEqual(trusted.baseCommit, 'abc123')
 assert.strictEqual(trusted.acceptanceTests.length, 1)
 
@@ -79,7 +88,7 @@ assert.strictEqual(noRelease.releasePayment, false)
 // evaluateAdversarialCI — workflow tamper detection
 // ---------------------------------------------------------------------------
 
-const tampered = evaluateAdversarialCI(
+const tampered = await evaluateAdversarialCI(
   job,
   { prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/45', commitSha: 'abc123', ciRunId: 'run-1' },
   trusted
@@ -95,7 +104,7 @@ assert.ok(tampered.decisionReason.includes('tampered'))
 // evaluateAdversarialCI — clean pass
 // ---------------------------------------------------------------------------
 
-const clean = evaluateAdversarialCI(
+const clean = await evaluateAdversarialCI(
   job,
   { prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/46', commitSha: 'abc123', ciRunId: 'run-2' },
   { ...trusted, workflowHash: 'simulated-matching-hash' }
@@ -103,7 +112,7 @@ const clean = evaluateAdversarialCI(
 
 // In our deterministic sim, workflow hash won't match 'simulated-matching-hash'
 // so it will be tampered. Test commit mismatch instead:
-const mismatch = evaluateAdversarialCI(
+const mismatch = await evaluateAdversarialCI(
   job,
   { prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/47', commitSha: 'abc123', ciRunId: 'run-3' },
   trusted
