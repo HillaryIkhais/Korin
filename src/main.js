@@ -525,7 +525,6 @@ async function grantSession() {
     return
   }
 
-  // Normalize private key to 0x-prefixed hex
   let normalizedKey = privateKey
   if (!normalizedKey.startsWith('0x')) {
     normalizedKey = '0x' + normalizedKey
@@ -537,24 +536,35 @@ async function grantSession() {
 
   el.grantSessionBtn.disabled = true
   let step = 'starting'
+
+  // Log wallet address derived from key for debugging
   try {
-    // Step 1: Create Altana client
-    step = 'creating Altana client'
+    const { privateKeyToAccount } = await import('viem/accounts')
+    const acct = privateKeyToAccount(normalizedKey)
+    console.log('DEBUG: Derived wallet address from key:', acct.address)
+  } catch (e) {
+    console.log('DEBUG: Could not derive address from key:', e.message)
+  }
+
+  try {
+    console.log('DEBUG: Step 1 - createAltanaClient')
     const client = createAltanaClient()
+    console.log('DEBUG: Client created, chains:', client.chains?.map(c => c.chainId))
 
-    // Step 2: Create admin signer
-    step = 'creating admin signer'
+    console.log('DEBUG: Step 2 - createAdminSigner')
     const adminSigner = createAdminSigner(normalizedKey)
+    console.log('DEBUG: Signer created, address:', adminSigner.address)
 
-    // Step 3: Create Altana wallet (provisions on Celo + Ethereum via relay)
-    step = 'creating Altana wallet (on-chain provisioning on Celo + Ethereum)'
+    console.log('DEBUG: Step 3 - client.createWallet')
     const wallet = await client.createWallet({ signer: adminSigner })
+    console.log('DEBUG: Wallet created, address:', wallet.address)
 
-    // Step 4: Grant session
-    step = 'granting session (on-chain authorization on Celo)'
-    const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60 // 7 days
+    console.log('DEBUG: Step 4 - grantKorinSession')
+    const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
 
     const usdcToken = el.usdcTokenInput?.value.trim() || '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e'
+    console.log('DEBUG: Using fee token:', usdcToken)
+
     const { session, result } = await grantKorinSession({
       client,
       wallet,
@@ -566,6 +576,7 @@ async function grantSession() {
       register: true,
       feeToken: usdcToken,
     })
+    console.log('DEBUG: Session granted:', result.status, result.transactionHash)
 
     state.altanaClient = client
     state.adminSigner = adminSigner
@@ -574,32 +585,36 @@ async function grantSession() {
     state.session = session
     state.sessionSerialized = persistSession(session)
 
-    // Pre-fill the agent wallet input with the created wallet's address
     if (el.agentWalletInput) {
       el.agentWalletInput.value = wallet.address
     }
 
-    log('tx', `Altana session granted · wallet ${wallet.address.slice(0, 12)}… · key ${session.publicKey.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
+    log('tx', `Altana session granted · wallet ${wallet.address.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
     setToast(`Altana session granted — wallet ${wallet.address.slice(0, 12)}…`, 'success')
     renderSession()
     renderEscrow()
     renderERC8004()
   } catch (err) {
-    console.error('Grant session failed at step "' + step + '":', err)
+    console.error('GRANT SESSION FAILED at step "' + step + '":', err)
+    console.error('Full error object:', JSON.stringify(err, Object.getOwnPropertyNames(err), 2))
+
     const msg = err?.message || String(err)
     let hint = msg
-    if (msg.includes('networks') || msg.includes('filter') || msg.includes('relay')) {
-      hint = 'Altana relay or network issue — check browser console for full error at step "' + step + '"'
+
+    if (msg.includes('CORS') || msg.includes('cross-origin') || msg.includes('Failed to fetch')) {
+      hint = 'CORS or network error — the Altana relay may not be reachable from this browser. Check console for details.'
     } else if (msg.includes('gas') || msg.includes('insufficient') || msg.includes('balance') || msg.includes('ceLO') || msg.includes('CELO')) {
-      hint = 'Admin wallet needs CELO on Celo mainnet (chainId 42220) — step "' + step + '" requires on-chain gas'
+      hint = 'Admin wallet needs CELO on Celo mainnet (chainId 42220) for on-chain operations'
     } else if (msg.includes('private key') || msg.includes('signer') || msg.includes('invalid') || msg.includes('64')) {
       hint = 'Invalid private key — use 0x-prefixed hex (64 hex chars after 0x)'
     } else if (msg.includes('nonce') || msg.includes('replacement')) {
       hint = 'Nonce conflict — wait a moment and try again'
-    } else if (msg.includes('provision')) {
-      hint = 'Wallet provisioning failed — check browser console, may need ETH on Ethereum (provisionAlso)'
+    } else if (msg.includes('provision') || msg.includes('upgradeAccount')) {
+      hint = 'Wallet provisioning failed — wallet may need ETH on Ethereum (Altana provisions on Celo + Ethereum via relay)'
+    } else if (msg.includes('relay') || msg.includes('porto')) {
+      hint = 'Altana relay error — check browser console for relay response'
     }
-    setToast('Session grant failed at "' + step + '": ' + hint, 'error')
+    setToast('Session grant failed: ' + hint, 'error')
   } finally {
     el.grantSessionBtn.disabled = false
   }
