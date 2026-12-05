@@ -360,31 +360,25 @@ async function grantSession() {
   toast('Granting Altana session…', 'info')
 
   try {
-    // Derive wallet address from key
-    const { privateKeyToAccount, generatePrivateKey } = await import('viem/accounts')
+    const { privateKeyToAccount } = await import('viem/accounts')
     const account = privateKeyToAccount(normalized)
     const walletAddress = account.address
 
-    // Check CELO balance
+    // Check CELO balance BEFORE any onchain operation
     const balance = await publicClient.getBalance({ address: walletAddress })
     const balanceCELO = Number(formatUnits(balance, 18))
 
-    if (balanceCELO < 0.01) {
-      toast(`Wallet ${walletAddress.slice(0, 10)}… needs CELO on Celo mainnet. Current: ${balanceCELO.toFixed(4)} CELO. Fund it with a small amount of CELO for gas.`, 'error')
+    // Altana session grant requires onchain account authorization (~12.5 CELO)
+    if (balanceCELO < 12.5) {
+      toast(`Altana requires ~13 CELO for account authorization. You have ${balanceCELO.toFixed(4)} CELO — get more CELO for wallet ${walletAddress.slice(0, 10)}… on Celo mainnet (chainId 42220).`, 'error')
+      el.grantBtn.disabled = false
       return
     }
 
-    // Create Altana client and signers
     const client = createAltanaClient()
     const adminSigner = createAdminSigner(normalized)
-    const sessionPrivateKey = generatePrivateKey()
-    const sessionSigner = createAdminSigner(sessionPrivateKey)
-
-    // Create wallet object locally — no onchain provisioning needed
-    // Wallet type is just { address } — the address is derived from the key
     const wallet = { address: walletAddress }
 
-    // Grant session
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
     const usdt = el.usdcToken.value.trim() || CELO_USDT
 
@@ -392,7 +386,6 @@ async function grantSession() {
       client,
       wallet,
       adminSigner,
-      sessionSigner,
       permissions: {
         spend: [{ limit: 5_000_000n, period: 'day', token: usdt }],
       },
@@ -418,10 +411,12 @@ async function grantSession() {
     console.error('Grant failed:', err)
     const msg = err?.message || String(err)
     let hint = msg
-    if (msg.includes('CELO') || msg.includes('registration') || msg.includes('gas')) {
-      hint = `Altana needs CELO for onchain authorization. You have 0.25 CELO. The fee is ${msg}`
+    if (msg.includes('CELO') || msg.includes('registration') || msg.includes('gas') || msg.includes('insufficient')) {
+      hint = `Altana requires ~13 CELO for account authorization on Celo mainnet. You have ${Number(formatUnits(await publicClient.getBalance({ address: account.address }), 18)).toFixed(4)} CELO. Get more CELO for wallet ${walletAddress.slice(0, 10)}…`
     } else if (msg.includes('CORS') || msg.includes('fetch')) {
       hint = 'Cannot reach Altana relay — check internet connection'
+    } else if (msg.includes('private key') || msg.includes('signer') || msg.includes('invalid') || msg.includes('64')) {
+      hint = 'Invalid private key — use 0x-prefixed hex (64 hex chars after 0x)'
     }
     toast('Grant failed: ' + hint, 'error')
   } finally {
