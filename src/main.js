@@ -434,8 +434,8 @@ async function grantSession() {
     const client = createAltanaClient()
     const adminSigner = createAdminSigner(privateKey)
 
-    // Create or recover wallet from admin key
-    const wallet = { signer: adminSigner }
+    // Create the Altana smart wallet from the admin key
+    const wallet = await client.createWallet({ signer: adminSigner })
 
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60 // 7 days
 
@@ -455,13 +455,20 @@ async function grantSession() {
 
     state.altanaClient = client
     state.adminSigner = adminSigner
+    state.agentWalletAddress = wallet.address
     state.session = session
     state.sessionSerialized = persistSession(session)
 
-    log('tx', `Altana session granted · key ${session.publicKey.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
-    setToast(`Altana session granted — spend cap 5 USDC/day, 7-day expiry`, 'success')
+    // Pre-fill the agent wallet input with the created wallet's address
+    if (el.agentWalletInput) {
+      el.agentWalletInput.value = wallet.address
+    }
+
+    log('tx', `Altana session granted · wallet ${wallet.address.slice(0, 12)}… · key ${session.publicKey.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
+    setToast(`Altana session granted — wallet ${wallet.address.slice(0, 12)}…`, 'success')
     renderSession()
     renderEscrow()
+    renderERC8004()
   } catch (err) {
     setToast('Session grant failed: ' + err.message, 'error')
   } finally {

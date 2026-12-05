@@ -3,3 +3,4 @@ dist
 demo/repo/.git
 demo/repo/node_modules
 demo/recording/.source
+.env
