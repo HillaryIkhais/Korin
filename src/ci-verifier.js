@@ -297,19 +297,23 @@ export async function buildAcceptanceReceipt(ciResult, job, evaluator) {
 }
 
 /**
- * Sign a receipt canonical string. Produces a deterministic placeholder
- * signature for the demo (no external crypto dependency).
+ * Sign a receipt canonical string using real ECDSA (secp256k1) over keccak256.
+ * Produces an Ethereum-compatible signature that any party can verify.
  * @param {string} canonical
- * @param {object} signer — { privateKey: string (hex) }
- * @returns {Promise<string>} hex signature
+ * @param {object} signer — { privateKey: string (hex, 0x-prefixed) }
+ * @returns {Promise<string>} hex signature (65 bytes: r || s || v)
  */
 async function signReceipt(canonical, signer) {
   if (!signer || !signer.privateKey) {
-    return '0x' + '0'.repeat(128)
+    throw new Error('SIGN_ERROR: evaluator private key not configured; cannot sign receipt')
   }
-  // Deterministic placeholder signature derived from canonical + key
-  const hash = await sha256Hex(canonical + signer.privateKey)
-  return '0x' + hash + hash.slice(0, 64)
+  const [{ keccak256 }, { sign }] = await Promise.all([
+    import('viem'),
+    import('viem/accounts'),
+  ])
+  const hash = keccak256(canonical)
+  const sig = await sign({ hash, privateKey: signer.privateKey })
+  return `0x${sig.r.slice(2)}${sig.s.slice(2)}${sig.v.toString(16).padStart(2, '0')}`
 }
 
 /**
@@ -319,6 +323,7 @@ async function signReceipt(canonical, signer) {
  */
 export async function verifyReceipt(receipt) {
   try {
+    // 1. Verify the receipt hash (integrity of payload + signature binding)
     const payload = { ...receipt }
     delete payload.signature
     delete payload.signedAt
@@ -328,6 +333,21 @@ export async function verifyReceipt(receipt) {
     if (expectedHash !== receipt.receiptHash) {
       return { valid: false, reason: 'receipt hash mismatch' }
     }
+
+    // 2. Verify the ECDSA signature was produced by the claimed evaluator
+    const [{ keccak256, recoverAddress }, { signatureToHex }] = await Promise.all([
+      import('viem'),
+      import('viem/accounts'),
+    ])
+    const hash = keccak256(canonical)
+    const recovered = await recoverAddress({ hash, signature: receipt.signature })
+    if (recovered.toLowerCase() !== receipt.evaluator.toLowerCase()) {
+      return {
+        valid: false,
+        reason: `signature does not match evaluator address (recovered ${recovered}, expected ${receipt.evaluator})`,
+      }
+    }
+
     return { valid: true, reason: null }
   } catch (err) {
     return { valid: false, reason: err.message }

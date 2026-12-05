@@ -8,7 +8,10 @@ import {
   sha256Hex,
   recordTrustedWorkflow,
   verifyReceipt,
+  buildAcceptanceReceipt,
 } from '../src/ci-verifier.js'
+import { privateKeyToAddress, sign } from 'viem/accounts'
+import { keccak256 } from 'viem'
 
 // ---------------------------------------------------------------------------
 // sha256Hex — real SHA-256 via Web Crypto API
@@ -63,21 +66,27 @@ const trusted3 = await recordTrustedWorkflow({
 assert.notStrictEqual(trusted3.workflowHash, trusted.workflowHash, 'tampered workflow → different hash')
 
 // ---------------------------------------------------------------------------
-// verifyReceipt — signed acceptance receipt verification
+// Real evaluator key for receipt signing tests
 // ---------------------------------------------------------------------------
 
-const receipt = {
-  schema: 'korin.acceptance-receipt.v1',
-  employer: '0xEmployer',
+const evaluatorPrivateKey = '0x' + '02'.repeat(32)
+const evaluatorAddress = privateKeyToAddress(evaluatorPrivateKey)
+
+// ---------------------------------------------------------------------------
+// verifyReceipt — signed acceptance receipt verification with real ECDSA
+// ---------------------------------------------------------------------------
+
+const job = {
   repository: 'HillaryIkhais/CRUX',
   githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/412',
-  baseCommit: 'abc123',
-  acceptedCommit: 'def456',
+  amount: 250000000,
+}
+
+const ciResult = {
   prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/43',
-  workflowId: '.github/workflows/acceptance.yml',
-  workflowHashPinned: 'aaaa',
-  workflowHashObserved: 'aaaa',
+  commitHash: 'def456',
   workflowTampered: false,
+  commitMismatch: false,
   testsRun: 3,
   testsPassed: 3,
   testsFailed: 0,
@@ -86,59 +95,20 @@ const receipt = {
   decision: 'RELEASE_PAYMENT',
   decisionReason: 'All tests passed',
   evaluatedAt: Date.now(),
-  evaluator: '0xEvaluator',
-  signature: '0x' + 'ab'.repeat(64),
-  signedAt: Date.now(),
+  workflowHashPinned: 'aaaa'.repeat(16),
+  workflowHashObserved: 'aaaa'.repeat(16),
+  baseCommit: 'abc123',
 }
 
-receipt.receiptHash = await sha256Hex(
-  JSON.stringify(
-    {
-      schema: receipt.schema,
-      employer: receipt.employer,
-      repository: receipt.repository,
-      githubIssueUrl: receipt.githubIssueUrl,
-      baseCommit: receipt.baseCommit,
-      acceptedCommit: receipt.acceptedCommit,
-      prUrl: receipt.prUrl,
-      workflowId: receipt.workflowId,
-      workflowHashPinned: receipt.workflowHashPinned,
-      workflowHashObserved: receipt.workflowHashObserved,
-      workflowTampered: receipt.workflowTampered,
-      testsRun: receipt.testsRun,
-      testsPassed: receipt.testsPassed,
-      testsFailed: receipt.testsFailed,
-      failures: receipt.failures,
-      ciLogUrl: receipt.ciLogUrl,
-      decision: receipt.decision,
-      decisionReason: receipt.decisionReason,
-      evaluatedAt: receipt.evaluatedAt,
-      evaluator: receipt.evaluator,
-    },
-    Object.keys({
-      schema: receipt.schema,
-      employer: receipt.employer,
-      repository: receipt.repository,
-      githubIssueUrl: receipt.githubIssueUrl,
-      baseCommit: receipt.baseCommit,
-      acceptedCommit: receipt.acceptedCommit,
-      prUrl: receipt.prUrl,
-      workflowId: receipt.workflowId,
-      workflowHashPinned: receipt.workflowHashPinned,
-      workflowHashObserved: receipt.workflowHashObserved,
-      workflowTampered: receipt.workflowTampered,
-      testsRun: receipt.testsRun,
-      testsPassed: receipt.testsPassed,
-      testsFailed: receipt.testsFailed,
-      failures: receipt.failures,
-      ciLogUrl: receipt.ciLogUrl,
-      decision: receipt.decision,
-      decisionReason: receipt.decisionReason,
-      evaluatedAt: receipt.evaluatedAt,
-      evaluator: receipt.evaluator,
-    }).sort()
-  ) + receipt.signature
-)
+const receipt = await buildAcceptanceReceipt(ciResult, job, {
+  address: evaluatorAddress,
+  signer: { privateKey: evaluatorPrivateKey },
+})
+
+assert.strictEqual(receipt.evaluator, evaluatorAddress, 'evaluator address matches key')
+assert.strictEqual(typeof receipt.signature, 'string', 'has signature')
+assert.strictEqual(receipt.signature.startsWith('0x'), true, 'signature is 0x-prefixed')
+assert.strictEqual(receipt.receiptHash.length, 64, 'receipt hash is 64 hex chars')
 
 const valid = await verifyReceipt(receipt)
 assert.strictEqual(valid.valid, true, 'valid receipt verifies')
@@ -150,4 +120,7 @@ const invalid = await verifyReceipt(tamperedReceipt)
 assert.strictEqual(invalid.valid, false, 'tampered receipt does not verify')
 assert.ok(invalid.reason, 'has a reason')
 
-console.log('ci-verifier.test.js: all assertions passed')
+// Wrong evaluator address → invalid
+const wrongEvalReceipt = { ...receipt, evaluator: '0x' + 'ff'.repeat(20) }
+const wrongValid = await verifyReceipt(wrongEvalReceipt)
+assert.strictEqual(wrongValid.valid, false, 'wrong evaluator does not verify')

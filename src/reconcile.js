@@ -47,6 +47,9 @@ export function buildProofRecord(job, evaluation, wallet, agentID) {
   const paymentTx = isPaid ? job.paymentTx : null
   const refundTx = !isPaid ? job.refundTx : null
 
+  const workflowIntegrity = evaluation.workflowTampered === false && evaluation.commitMismatch === false
+  const exactCommit = !!job.commitHash && job.commitHash.length > 0
+
   return {
     recordedAt: new Date().toISOString(),
     jobId: job.id,
@@ -64,19 +67,19 @@ export function buildProofRecord(job, evaluation, wallet, agentID) {
     ciLogUrl: evaluation.ciLogUrl,
     evaluator: evaluation.evaluator,
     altanaSpend: {
-      walletId: wallet.id,
-      spent: wallet.spent,
-      cap: wallet.spendingCap,
+      walletId: wallet?.id || null,
+      spent: wallet?.spent || null,
+      cap: wallet?.spendingCap || null,
     },
     hasSignedTransaction: !!(
       isPaid ? job.paymentTx : job.refundTx
     ),
     hasCIEvidence: evaluation.evaluatedAt > 0,
-    hasAgentID: agentID.eligible,
-    hasERC8004: false,
-    hasX402: false,
-    hasExactCommit: false,
-    hasWorkflowIntegrity: false,
+    hasAgentID: agentID?.eligible ?? false,
+    hasERC8004: wallet?.erc8004Registered ?? false,
+    hasX402: wallet?.x402Paid ?? false,
+    hasExactCommit: exactCommit,
+    hasWorkflowIntegrity: workflowIntegrity,
     commitHash: job.commitHash || null,
   }
 }
