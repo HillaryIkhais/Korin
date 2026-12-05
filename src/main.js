@@ -38,6 +38,7 @@ import {
   persistSession,
   restoreSession,
   isSessionKeyValid,
+  CHAIN_ID,
 } from './altana-session.js'
 import { createJob, assignAgent, submitPR, releasePayment, refund, validateJobParams } from './escrow.js'
 import { ATTRIBUTION_TAG, appendTagToCalldata, tagTransactionRequest } from './attribution-tag.js'
