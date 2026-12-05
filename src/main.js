@@ -1,69 +1,30 @@
 /**
- * main.js — KORIN independent acceptance verifier (Celo mainnet).
+ * main.js — KORIN independent acceptance verifier frontend (Celo mainnet).
  *
- * A maintainer grants a bounded mandate to a verified AI agent.
- * The agent submits work. KORIN independently verifies the exact commit
- * against pinned acceptance conditions and issues a signed receipt.
- * Bad patches are refused. The maintainer can revoke at any time.
+ * Product: Don't pay an AI coding agent until its code passes the original
+ * acceptance tests.
  *
- * Tracks: Self Agent ID (verified agent gate) and Agent Vault
- * (sign-in without sharing credentials).
- *
- * Self Agent ID: agent must prove identity via Self before evaluation.
- * x402: agent pays USDC on Celo mainnet for the verification service.
+ * This frontend talks to the KORIN backend (src/server.js) for all
+ * state-changing operations: funding jobs, submitting commits, running CI,
+ * and issuing signed receipts. All CI evaluation happens server-side in
+ * isolated git worktrees — never in the browser.
  */
 
 import {
-  createPublicClient,
-  http,
-} from 'viem'
-import { celo } from 'viem/chains'
-import {
-  recordTrustedWorkflow,
-  evaluateCI,
-  buildAcceptanceReceipt,
-  verifyReceipt,
   sha256Hex,
-  fetchGitHubFile,
+  verifyReceipt,
 } from './ci-verifier.js'
-import { createJob, submitPR, releasePayment, refund, validateJobParams } from './escrow.js'
 import { ATTRIBUTION_TAG } from './attribution-tag.js'
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 
+const API_BASE = 'http://localhost:3001/api/v1'
+
 const CONTRACT_ADDRESS =
   import.meta.env.VITE_CONTRACT_ADDRESS ||
   '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4'
-
-const KORIN_ESCROW_ABI = [
-  'function fundJob(address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline) external payable returns (uint256 jobId)',
-  'function submitCommit(uint256 jobId, bytes32 commitHash, string calldata prUrl) external',
-  'function recordVerdictAndSettle(uint256 jobId, bytes32 workflowHashObserved, uint256 testsPassed, uint256 testsRun) external',
-  'function refund(uint256 jobId, string calldata reason) external',
-  'function registerEvaluator(address evaluator) external',
-  'function isEvaluator(address evaluator) external view returns (bool)',
-]
-
-const CELO_RPC = 'https://forno.celo.org'
-
-const publicClient = createPublicClient({
-  chain: celo,
-  transport: http(CELO_RPC),
-})
-
-// ---------------------------------------------------------------------------
-// Evaluator identity — independent evaluator wallet (env or ephemeral)
-// ---------------------------------------------------------------------------
-
-const EVALUATOR_PRIVATE_KEY =
-  import.meta.env.VITE_EVALUATOR_PRIVATE_KEY ||
-  '0x' + '02'.repeat(32) // ephemeral demo key — replace with real evaluator key
-
-const EVALUATOR_ADDRESS =
-  import.meta.env.VITE_EVALUATOR_ADDRESS ||
-  '0x' + '03'.repeat(20) // ephemeral demo address — derive from key in production
 
 // ---------------------------------------------------------------------------
 // DOM
@@ -85,12 +46,20 @@ const el = {
   fundBtn: $('fund-btn'),
   submitBtn: $('submit-btn'),
   evaluateBtn: $('evaluate-btn'),
-  revokeBtn: $('revoke-btn'),
+  refundBtn: $('refund-btn'),
   commitList: $('commit-list'),
   verdictBox: $('verdict-box'),
   receiptBox: $('receipt-box'),
   toast: $('toast'),
   log: $('log'),
+  pinnedHash: $('pinned-hash'),
+  // Self Agent ID
+  selfSignature: $('self-signature'),
+  selfTimestamp: $('self-timestamp'),
+  selfAgentKey: $('self-agent-key'),
+  // ERC-8004
+  erc8004Status: $('erc8004-status'),
+  erc8004RegisterBtn: $('register-erc8004-btn'),
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +109,18 @@ function renderLog() {
     </div>
   `).join('')
   el.log.scrollTop = el.log.scrollHeight
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+    ...options,
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }))
+    throw new Error(err.error || `API error ${res.status}`)
+  }
+  return res.json()
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +211,7 @@ function renderReceipt() {
 // ---------------------------------------------------------------------------
 
 async function fundJob() {
-  const repo = el.repository.value.trim()
+  const repo = el.repo.value.trim()
   const issueUrl = el.issueUrl.value.trim()
   const amount = Number(el.amount.value)
   const employer = el.employer.value.trim()
@@ -246,31 +227,42 @@ async function fundJob() {
   el.fundBtn.disabled = true
   toast('Reading workflow and pinning hash…', 'info')
   try {
-    const fetched = await fetchGitHubFile(repo, workflowFile, baseCommit)
-    const hash = await sha256Hex(fetched.content)
-    state.trustedWorkflow = await recordTrustedWorkflow({
-      workflowId: workflowFile,
-      workflowContent: fetched.content,
-      baseCommit,
-      acceptanceTests: tests,
+    const result = await api('/fundJob', {
+      method: 'POST',
+      body: JSON.stringify({
+        repo, issueUrl, amount, employer,
+        workflowFile, acceptanceTests: tests, baseCommit,
+      }),
     })
 
-    state.job = createJob({
-      id: 'job_' + Date.now().toString(36).slice(-6),
+    state.trustedWorkflow = {
+      workflowId: workflowFile,
+      workflowHash: result.workflowHash,
+      baseCommit: result.baseCommit,
+      acceptanceTests: tests,
+      createdAt: Date.now(),
+    }
+    state.job = {
+      id: result.jobId,
       githubIssueUrl: issueUrl,
       acceptanceTests: tests.join('\n'),
       repository: repo,
       amount,
       token: 'CELO',
       employer,
+      status: 'open',
+      prUrl: null,
+      commitHash: null,
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow: state.trustedWorkflow,
-      commits: state.job?.commits || [],
-    })
+      commits: [],
+    }
 
-    log('tx', `Mandate funded · workflow hash pinned: ${hash.slice(0, 16)}…`)
+    el.pinnedHash.textContent = `Pinned: ${result.workflowHash.slice(0, 16)}…`
+    log('tx', `Mandate funded · workflow hash pinned: ${result.workflowHash.slice(0, 16)}…`)
     toast('Mandate funded — workflow hash pinned', 'success')
     renderEscrow()
+    renderCommits()
   } catch (err) {
     toast('Funding failed: ' + err.message, 'error')
   } finally {
@@ -285,8 +277,13 @@ async function submitCommit() {
   }
   el.submitBtn.disabled = true
   try {
-    const prUrl = `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`
-    submitPR(state.job, { prUrl, commitHash: state.selectedCommit, agentAddress: state.job.employer })
+    const result = await api('/submitCommit', {
+      method: 'POST',
+      body: JSON.stringify({
+        commitSha: state.selectedCommit,
+        prUrl: `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
+      }),
+    })
     log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted`)
     toast('Commit submitted', 'success')
     renderEscrow()
@@ -299,26 +296,38 @@ async function submitCommit() {
 
 async function evaluate() {
   if (!state.selectedCommit || !state.job || !state.trustedWorkflow) {
-    toast('Fund a job first', 'error')
+    toast('Fund a job and submit a commit first', 'error')
     return
   }
+
+  const signature = el.selfSignature.value.trim()
+  const timestamp = el.selfTimestamp.value.trim()
+  const agentKey = el.selfAgentKey.value.trim()
+
+  if (!signature || !timestamp || !agentKey) {
+    toast('Provide Self Agent ID signature, timestamp, and agent key', 'error')
+    return
+  }
+
   el.evaluateBtn.disabled = true
   toast('Running independent CI…', 'info')
   try {
-    const ciResult = await evaluateCI(
-      { repository: state.job.repository, acceptanceTests: state.job.acceptanceTests },
-      { prUrl: state.job.prUrl, commitSha: state.selectedCommit },
-      state.trustedWorkflow
-    )
-    state.receipt = await buildAcceptanceReceipt(ciResult, state.job, {
-      address: EVALUATOR_ADDRESS,
-      signer: { privateKey: EVALUATOR_PRIVATE_KEY },
+    const result = await api('/evaluate', {
+      method: 'POST',
+      headers: {
+        'x-self-signature': signature,
+        'x-self-timestamp': timestamp,
+        'x-self-agent-key': agentKey,
+      },
+      body: JSON.stringify({}),
     })
-    log('tx', `Verdict: ${ciResult.decision}`)
-    renderVerdict(ciResult)
+
+    state.receipt = result.receipt
+    log('tx', `Verdict: ${result.verdict}`)
+    renderVerdict(result)
     renderReceipt()
     renderEscrow()
-    toast(ciResult.decision === 'RELEASE_PAYMENT' ? 'Payment released' : 'Payment refused', ciResult.decision === 'RELEASE_PAYMENT' ? 'success' : 'warning')
+    toast(result.verdict === 'RELEASE_PAYMENT' ? 'Payment released' : 'Payment refused', result.verdict === 'RELEASE_PAYMENT' ? 'success' : 'warning')
   } catch (err) {
     toast('Evaluation failed: ' + err.message, 'error')
   } finally {
@@ -330,7 +339,10 @@ async function refundJob() {
   if (!state.job) { toast('No job', 'error'); return }
   el.refundBtn.disabled = true
   try {
-    refund(state.job, '0xrefund_' + Date.now().toString(36), 'ci_failed')
+    await api('/refund', {
+      method: 'POST',
+      body: JSON.stringify({ jobId: state.job.id }),
+    })
     log('tx', 'Refund issued')
     toast('Refunded', 'success')
     renderEscrow()
@@ -352,8 +364,21 @@ async function copyTag() {
 
 async function verifyReceiptAction() {
   if (!state.receipt) { toast('No receipt', 'error'); return }
-  const r = await verifyReceipt(state.receipt)
-  toast(r.valid ? 'Receipt valid' : 'Receipt INVALID: ' + r.reason, r.valid ? 'success' : 'error')
+  try {
+    const valid = await api('/verifyReceipt', {
+      method: 'POST',
+      body: JSON.stringify({ receipt: state.receipt }),
+    })
+    toast(valid.valid ? 'Receipt valid' : 'Receipt INVALID: ' + valid.reason, valid.valid ? 'success' : 'error')
+  } catch (err) {
+    toast('Verification failed: ' + err.message, 'error')
+  }
+}
+
+async function registerERC8004() {
+  const walletAddr = el.erc8004RegisterBtn.dataset.wallet || ''
+  // ERC-8004 registration is handled server-side with the evaluator's key
+  toast('ERC-8004 registration requires server-side evaluator key', 'info')
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +392,7 @@ el.refundBtn.addEventListener('click', refundJob)
 el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyTag)
+el.erc8004RegisterBtn.addEventListener('click', registerERC8004)
 
 renderChain()
 renderLog()
@@ -374,3 +400,22 @@ renderReceipt()
 renderCommits()
 
 el.verdictBox.innerHTML = '<div class="empty-state">Fund the job, submit the commit, then let the independent evaluator run CI.</div>'
+
+// Load current state from server
+;(async () => {
+  try {
+    const s = await api('/state')
+    if (s.job) {
+      state.job = s.job
+      state.trustedWorkflow = s.trustedWorkflow
+      state.selectedCommit = s.selectedCommit
+      state.receipt = s.receipt
+      renderEscrow()
+      renderCommits()
+      if (s.receipt) renderReceipt()
+    }
+  } catch (err) {
+    // Server may not be running — that's OK for offline demo
+    log('info', `Backend not reachable: ${err.message}`)
+  }
+})()

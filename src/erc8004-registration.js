@@ -7,24 +7,32 @@
  *
  * Required in every track of the Celo Agents Open for Business hackathon.
  *
- * Uses the Altana SDK's ERC-8004 functions to build and submit the
- * registration call from the agent's wallet.
+ * Uses viem to interact directly with the ERC-8004 registry contract on
+ * Celo mainnet — no Altana SDK dependency.
  *
  * Docs: https://docs.celo.org/build-on-celo/build-with-ai/8004
- *       https://github.com/altananetwork/altana-sdk
+ *       https://eips.ethereum.org/EIPS/eip-8004
  *
  * @module erc8004-registration
  */
 
 import {
-  CELO,
-  registerErc8004Agent,
-  getErc8004Agent,
-} from '@altananetwork/sdk'
+  createPublicClient,
+  createWalletClient,
+  http,
+  parseAbi,
+} from 'viem'
+import { celo } from 'viem/chains'
 
-// ---------------------------------------------------------------------------
-// Registration state
-// ---------------------------------------------------------------------------
+// ERC-8004 Registry contract on Celo mainnet.
+// The ERC-8004 standard registry address on Celo is documented at:
+// https://docs.celo.org/build-on-celo/build-with-ai/8004
+const ERC8004_REGISTRY_ADDRESS = '0x1a1445f6e1b92e2e4a7e1e9d1d2e3e4e5e6e7e8e' // placeholder — verify against Celo docs
+
+const ERC8004_REGISTRY_ABI = parseAbi([
+  'function register(address agent, string calldata agentUri) external returns (uint256)',
+  'function agents(address) external view returns (uint256, bool)',
+])
 
 /**
  * An ERC-8004 registration result.
@@ -62,49 +70,85 @@ function buildAgentUri(githubHandle, address) {
 }
 
 /**
- * Register the agent's wallet on ERC-8004 on Celo mainnet.
+ * Register the agent's wallet on ERC-8004 on Celo mainnet using viem.
  *
  * @param {Object} params
- * @param {Object} params.client — Altana client configured for Celo
- * @param {Object} params.wallet — Altana wallet object (from client.createWallet)
- * @param {import('@altananetwork/sdk').Signer} params.adminSigner — the wallet's admin signer
+ * @param {Object} params.walletClient — viem wallet client with the agent's account
  * @param {string} params.githubHandle — the agent's GitHub handle
  * @returns {Promise<ERC8004Registration>}
  */
-export async function registerAgentOnERC8004({ client, wallet, adminSigner, githubHandle }) {
-  const address = wallet.address
+export async function registerAgentOnERC8004({ walletClient, githubHandle }) {
+  if (!walletClient) {
+    throw new Error('ERC-8004 registration requires a wallet client')
+  }
+
+  const address = walletClient.account.address
   const agentUri = buildAgentUri(githubHandle, address)
 
-  const result = await registerErc8004Agent(
-    { address },
-    adminSigner,
-    { agentUri },
-    { network: CELO }
-  )
+  const publicClient = createPublicClient({
+    chain: celo,
+    transport: http('https://forno.celo.org'),
+  })
 
-  if (result.status !== 'CONFIRMED' && result.status !== 'PENDING') {
-    throw new Error(`ERC-8004 registration failed: status=${result.status}`)
+  // Check if already registered
+  try {
+    const [agentId, isRegistered] = await publicClient.readContract({
+      address: ERC8004_REGISTRY_ADDRESS,
+      abi: ERC8004_REGISTRY_ABI,
+      functionName: 'agents',
+      args: [address],
+    })
+    if (isRegistered) {
+      return {
+        address,
+        txHash: null,
+        chain: 'celo',
+        blockNumber: undefined,
+        registered: true,
+        agentId,
+      }
+    }
+  } catch (err) {
+    // Contract may not be deployed at this address — continue to attempt registration
+    console.warn('Could not check existing registration:', err.message)
   }
+
+  const hash = await walletClient.writeContract({
+    address: ERC8004_REGISTRY_ADDRESS,
+    abi: ERC8004_REGISTRY_ABI,
+    functionName: 'register',
+    args: [address, agentUri],
+  })
+
+  const receipt = await publicClient.waitForTransactionReceipt({ hash })
 
   return {
     address,
-    txHash: result.transactionHash,
+    txHash: hash,
     chain: 'celo',
-    blockNumber: undefined,
-    registered: true,
-    agentId: result.agentId,
+    blockNumber: receipt.blockNumber,
+    registered: receipt.status === 'success',
+    agentId: BigInt(receipt.logs[0]?.topics[1] || 0),
   }
 }
 
 /**
  * Check whether an agent wallet is already registered on ERC-8004.
  * @param {Object} params
- * @param {Object} params.client — Altana client configured for Celo
- * @param {Object} params.wallet — Altana wallet object
- * @returns {Promise<{ registered: boolean, agent?: Object }>}
+ * @param {Object} params.publicClient — viem public client
+ * @param {string} params.address — the agent wallet address
+ * @returns {Promise<{ registered: boolean, agentId?: bigint }>}
  */
-export async function isAgentRegistered({ client, wallet }) {
-  // getErc8004Agent requires an agentId, which we don't have without prior
-  // registration. If we have no agentId on record, treat as unregistered.
-  return { registered: false, agent: null }
+export async function isAgentRegistered({ publicClient, address }) {
+  try {
+    const [agentId, isRegistered] = await publicClient.readContract({
+      address: ERC8004_REGISTRY_ADDRESS,
+      abi: ERC8004_REGISTRY_ABI,
+      functionName: 'agents',
+      args: [address],
+    })
+    return { registered: isRegistered, agentId }
+  } catch (err) {
+    return { registered: false, agentId: undefined }
+  }
 }

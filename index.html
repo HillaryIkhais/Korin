@@ -102,8 +102,8 @@
       <div class="tagline">Acceptance tests are pinned before the agent starts. The evidence decides the payment.</div>
     </div>
     <div class="status">
-      <span id="mode-dot" class="dot live">● LOCAL EVM</span>
-      <span id="mode-label" class="mono">Hardhat local chain</span>
+      <span id="mode-dot" class="dot live">● CELO MAINNET</span>
+      <span id="mode-label" class="mono">chainId 42220 · KORIN acceptance verifier</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
       <button id="refresh-btn" class="btn">Refresh</button>
@@ -159,21 +159,6 @@ API changes are reproduced</textarea>
           <button id="fund-btn" class="btn primary">Fund the job — pin the workflow hash</button>
           <span id="pinned-hash" class="mono tiny muted"></span>
         </div>
-        <div style="margin-top:12px;padding:10px;background:var(--surface-hover);border:1px solid var(--border);border-radius:6px">
-          <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px">Altana session (employer admin key)</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <input id="admin-key" type="text" placeholder="0x admin private key" class="mono" style="flex:1;min-width:200px" />
-            <input id="usdc-token-input" type="text" placeholder="USDT token address" class="mono" style="flex:1;min-width:160px" value="0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e" />
-            <input id="evaluator-input" type="text" placeholder="Evaluator address (0x…)" class="mono" style="flex:1;min-width:180px" />
-            <button id="grant-session-btn" class="btn primary">Grant session</button>
-            <button id="revoke-btn" class="btn danger" disabled>Revoke session</button>
-          </div>
-          <div id="session-status" style="margin-top:8px"></div>
-          <p class="tiny muted" style="margin-top:6px">
-            Spend cap: 5 USDC/day · calls: any contract · expiry: 7 days · registered in KeyStore (publicly verifiable).
-            Revoking cuts the agent's access immediately; the next spend attempt reverts onchain.
-          </p>
-        </div>
       </div>
     </section>
 
@@ -192,16 +177,17 @@ API changes are reproduced</textarea>
     </section>
 
     <section>
-      <h2 class="section-title"><span class="icon">🆔</span>ERC-8004 agent identity</h2>
+      <h2 class="section-title"><span class="icon">🆔</span>Self Agent ID — verified agent gate</h2>
       <div class="card">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <input id="agent-wallet" type="text" value="0x39d42BE01eFdD72a869492A942C21A113d14a84E" class="mono" style="flex:1;min-width:200px" />
-          <button id="register-erc8004-btn" class="btn primary">Register on ERC-8004 (Celo mainnet)</button>
+          <input id="self-signature" type="text" placeholder="Self Agent ID signature (hex)" class="mono" style="flex:1;min-width:240px" />
+          <input id="self-timestamp" type="text" placeholder="Timestamp (ms)" class="mono" style="flex:1;min-width:120px" />
+          <input id="self-agent-key" type="text" placeholder="Agent public key (hex)" class="mono" style="flex:1;min-width:200px" />
         </div>
-        <div id="erc8004-status" style="margin-top:10px"></div>
+        <div id="self-status" style="margin-top:10px"></div>
         <p class="tiny muted" style="margin-top:6px">
-          Required in every track. Registers the agent's wallet on Celo mainnet so anyone can verify
-          it before transacting. Grant the Altana session first, then register.
+          Only agents holding a valid Self Agent ID may submit work for paid verification.
+          Provide your Self Agent ID signature, timestamp, and agent public key before clicking "Run CI."
         </p>
       </div>
     </section>
