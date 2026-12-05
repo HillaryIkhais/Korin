@@ -538,8 +538,6 @@ async function grantSession() {
 
     // Spend cap: 5 USDC/day for verification service payments.
     // Calls permission omitted — session can call any contract bounded by spend cap.
-    // Token address: cUSDC on Celo mainnet. Replace with your deployed verifier
-    // contract if you want to restrict calls.
     const usdcToken = el.usdcTokenInput?.value.trim() || '0x4674d1729704975232110E6309A972CE9802848e'
     const { session, result } = await grantKorinSession({
       client,
@@ -570,7 +568,18 @@ async function grantSession() {
     renderEscrow()
     renderERC8004()
   } catch (err) {
-    setToast('Session grant failed: ' + err.message, 'error')
+    console.error('Grant session failed:', err)
+    // Give actionable guidance for common failures
+    const msg = err?.message || String(err)
+    let hint = msg
+    if (msg.includes('networks') || msg.includes('filter')) {
+      hint = 'Altana SDK network config issue — check console for details'
+    } else if (msg.includes('gas') || msg.includes('insufficient') || msg.includes('balance')) {
+      hint = 'Admin wallet needs CELO on Celo mainnet (chainId 42220) for gas'
+    } else if (msg.includes('private key') || msg.includes('signer')) {
+      hint = 'Invalid private key format — use 0x-prefixed hex'
+    }
+    setToast('Session grant failed: ' + hint, 'error')
   } finally {
     el.grantSessionBtn.disabled = false
   }
