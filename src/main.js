@@ -28,15 +28,6 @@ import {
 } from './ci-verifier.js'
 import { createJob, submitPR, releasePayment, refund, validateJobParams } from './escrow.js'
 import { ATTRIBUTION_TAG } from './attribution-tag.js'
-import {
-  createAltanaClient,
-  createAdminSigner,
-  grantKorinSession,
-  revokeKorinSession,
-  isSessionKeyValid,
-  CHAIN_ID,
-} from './altana-session.js'
-import { registerAgentOnERC8004 } from './erc8004-registration.js'
 
 // ---------------------------------------------------------------------------
 // Config
@@ -75,17 +66,6 @@ const EVALUATOR_ADDRESS =
   '0x' + '03'.repeat(20) // ephemeral demo address — derive from key in production
 
 // ---------------------------------------------------------------------------
-// Altana session state
-// ---------------------------------------------------------------------------
-
-const altanaState = {
-  client: null,
-  session: null,
-  walletAddress: '',
-  adminKeyConfigured: false,
-}
-
-// ---------------------------------------------------------------------------
 // DOM
 // ---------------------------------------------------------------------------
 
@@ -111,17 +91,6 @@ const el = {
   receiptBox: $('receipt-box'),
   toast: $('toast'),
   log: $('log'),
-  // Altana session UI
-  altanaStatus: $('session-status'),
-  altanaAdminKey: $('admin-key'),
-  altanaWalletAddr: $('agent-wallet'),
-  altanaSpendCap: $('amount'),
-  altanaGrantBtn: $('grant-session-btn'),
-  altanaRevokeBtn: $('revoke-btn'),
-  altanaVerifyBtn: $('verify-receipt-btn'),
-  // ERC-8004
-  erc8004Status: $('erc8004-status'),
-  erc8004RegisterBtn: $('register-erc8004-btn'),
 }
 
 // ---------------------------------------------------------------------------
@@ -388,159 +357,6 @@ async function verifyReceiptAction() {
 }
 
 // ---------------------------------------------------------------------------
-// Altana session — bounded wallet mandate for KORIN evaluator
-// ---------------------------------------------------------------------------
-
-async function initAltana() {
-  try {
-    altanaState.client = createAltanaClient()
-    altanaState.adminKeyConfigured = !!import.meta.env.VITE_ALTANA_ADMIN_PRIVATE_KEY
-    renderAltana()
-  } catch (err) {
-    log('error', `Altana init failed: ${err.message}`)
-  }
-}
-
-async function grantAltanaSession() {
-  const adminKey = el.altanaAdminKey.value.trim()
-  const spendCap = Number(el.altanaSpendCap.value || 5)
-  const walletAddr = el.altanaWalletAddr.value.trim()
-
-  if (!adminKey) {
-    toast('Enter admin private key', 'error')
-    return
-  }
-  if (!walletAddr) {
-    toast('Enter wallet address', 'error')
-    return
-  }
-
-  el.altanaGrantBtn.disabled = true
-  toast('Granting Altana session…', 'info')
-  try {
-    const client = createAltanaClient()
-    const adminSigner = createAdminSigner(adminKey.startsWith('0x') ? adminKey : `0x${adminKey}`)
-
-    const wallet = { address: walletAddr }
-    const sessionExpiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60 // 7 days
-
-    const { session, result } = await grantKorinSession({
-      client,
-      wallet,
-      adminSigner,
-      permissions: {
-        calls: [{ to: CONTRACT_ADDRESS }],
-        spend: [{ limit: BigInt(spendCap * 1_000_000), period: 'day', token: '0xCeloUSDC' }],
-      },
-      expiry: sessionExpiry,
-      register: true,
-    })
-
-    altanaState.session = session
-    altanaState.walletAddress = walletAddr
-    log('tx', `Altana session granted · spend cap ${spendCap} USDC/day · expiry 7 days`)
-    toast('Altana session granted', 'success')
-    renderAltana()
-  } catch (err) {
-    toast('Altana grant failed: ' + err.message, 'error')
-  } finally {
-    el.altanaGrantBtn.disabled = false
-  }
-}
-
-async function revokeAltanaSession() {
-  if (!altanaState.session) { toast('No active session', 'error'); return }
-  el.altanaRevokeBtn.disabled = true
-  toast('Revoking Altana session…', 'info')
-  try {
-    const client = createAltanaClient()
-    const adminKey = el.altanaAdminKey.value.trim()
-    const adminSigner = createAdminSigner(adminKey.startsWith('0x') ? adminKey : `0x${adminKey}`)
-
-    await revokeKorinSession({
-      client,
-      wallet: { address: altanaState.walletAddress },
-      adminSigner,
-      session: altanaState.session,
-    })
-
-    altanaState.session = null
-    altanaState.walletAddress = ''
-    log('tx', 'Altana session revoked')
-    toast('Altana session revoked', 'success')
-    renderAltana()
-  } catch (err) {
-    toast('Altana revoke failed: ' + err.message, 'error')
-  } finally {
-    el.altanaRevokeBtn.disabled = false
-  }
-}
-
-async function verifyAltanaSession() {
-  if (!altanaState.walletAddress) { toast('No wallet address', 'error'); return }
-  el.altanaVerifyBtn.disabled = true
-  toast('Verifying session key in KeyStore…', 'info')
-  try {
-    const client = createAltanaClient()
-    const { valid } = await isSessionKeyValid({
-      client,
-      publicKey: altanaState.session?.signer?.publicKey || '',
-    })
-    toast(valid ? 'Session key valid in KeyStore' : 'Session key NOT found in KeyStore', valid ? 'success' : 'error')
-  } catch (err) {
-    toast('Verification failed: ' + err.message, 'error')
-  } finally {
-    el.altanaVerifyBtn.disabled = false
-  }
-}
-
-function renderAltana() {
-  const granted = !!altanaState.session
-  el.altanaStatus.innerHTML = granted
-    ? `<span class="safe">● Altana session ACTIVE</span> — wallet ${escapeHtml(altanaState.walletAddress.slice(0, 10))}… · spend cap enforced onchain`
-    : `<span class="warning">○ No Altana session</span> — grant a bounded session to enable capped payment`
-  el.altanaGrantBtn.disabled = granted
-  el.altanaRevokeBtn.disabled = !granted
-  el.altanaVerifyBtn.disabled = !granted || !altanaState.session
-}
-
-// ---------------------------------------------------------------------------
-// ERC-8004 agent identity registration
-// ---------------------------------------------------------------------------
-
-async function registerERC8004() {
-  const walletAddr = el.altanaWalletAddr.value.trim()
-  const adminKey = el.altanaAdminKey.value.trim()
-
-  if (!walletAddr) { toast('Enter wallet address', 'error'); return }
-  if (!adminKey) { toast('Enter admin private key', 'error'); return }
-
-  el.erc8004RegisterBtn.disabled = true
-  toast('Registering on ERC-8004…', 'info')
-  try {
-    const client = createAltanaClient()
-    const adminSigner = createAdminSigner(adminKey.startsWith('0x') ? adminKey : `0x${adminKey}`)
-    const wallet = { address: walletAddr }
-
-    const result = await registerAgentOnERC8004({
-      client,
-      wallet,
-      adminSigner,
-      githubHandle: 'HillaryIkhais',
-    })
-
-    el.erc8004Status.innerHTML = `<span class="safe">● ERC-8004 registered</span> — tx ${escapeHtml(result.txHash.slice(0, 16))}… · agentId ${result.agentId}`
-    log('tx', `ERC-8004 registered · tx ${result.txHash}`)
-    toast('ERC-8004 registration complete', 'success')
-  } catch (err) {
-    el.erc8004Status.innerHTML = `<span class="danger">● ERC-8004 failed</span> — ${escapeHtml(err.message)}`
-    toast('ERC-8004 registration failed: ' + err.message, 'error')
-  } finally {
-    el.erc8004RegisterBtn.disabled = false
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
 
@@ -551,16 +367,10 @@ el.refundBtn.addEventListener('click', refundJob)
 el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyTag)
-el.altanaGrantBtn.addEventListener('click', grantAltanaSession)
-el.altanaRevokeBtn.addEventListener('click', revokeAltanaSession)
-el.altanaVerifyBtn.addEventListener('click', verifyAltanaSession)
-el.erc8004RegisterBtn.addEventListener('click', registerERC8004)
 
 renderChain()
 renderLog()
 renderReceipt()
 renderCommits()
-renderAltana()
-initAltana()
 
-el.verdictBox.innerHTML = '<div class="empty-state">Grant an Altana session, fund the job, submit the commit, then let the independent evaluator run CI.</div>'
+el.verdictBox.innerHTML = '<div class="empty-state">Fund the job, submit the commit, then let the independent evaluator run CI.</div>'
