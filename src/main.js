@@ -47,6 +47,7 @@ import {
   createWalletClient,
   http,
   parseEther,
+  formatUnits,
   getContract,
   hexToBytes,
 } from 'viem'
@@ -153,8 +154,12 @@ const state = {
   altanaClient: null,
   adminSigner: null,
   adminPrivateKey: null, // raw hex private key for viem wallet client
+  sessionPrivateKey: null, // persistent session signer key
   session: null,
   sessionSerialized: null,
+  pendingQuote: null, // quote from quoteGrantSession, not yet approved
+  pendingGrantOpts: null, // options to pass to grantSession after approval
+  quoteApproved: false,
   selectedCommit: null,
   lastVerdict: null,
   lastReceipt: null,
@@ -578,28 +583,106 @@ async function grantSession() {
     // Wallet type is just { address } — the address is derived from the key
     const wallet = { address: walletAddress }
 
-    // Step 5: Grant session
-    const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
-
-    // Generate a persistent session signer so the key isn't ephemeral
+    // Step 5: Generate persistent session signer and persist it
     const { generatePrivateKey } = await import('viem/accounts')
     const sessionPrivateKey = generatePrivateKey()
     const sessionSigner = createAdminSigner(sessionPrivateKey)
     console.log('Session signer generated, public key:', sessionSigner.publicKey)
+    // Persist the session private key so it survives process restarts
+    state.sessionPrivateKey = sessionPrivateKey
 
+    const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
     const usdcToken = el.usdcTokenInput?.value.trim() || '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e'
-    const { session, result } = await grantKorinSession({
+
+    // Build permissions: contract allowlist + USDT spend cap for relay fees
+    const permissions = {
+      calls: [{ to: CONTRACT_ADDRESS }], // only the KorinEscrow contract
+      spend: [{ limit: 5_000_000n, period: 'day', token: usdcToken }], // 5 USDT/day
+    }
+
+    const grantOpts = {
       client,
       wallet,
       adminSigner,
       sessionSigner,
-      permissions: {
-        spend: [{ limit: 5_000_000n, period: 'day', token: usdcToken }],
-      },
+      permissions,
       expiry,
-      register: false, // skip KeyStore registration (~25 CELO fee) — key still works for spending
+      register: false, // skip KeyStore registration fee
       feeToken: usdcToken,
+      feeSpendLimit: 10_000_000n, // 10 USDT/day for relay fees
+    }
+
+    // Step 6: Get a quote FIRST — do not send any transaction yet
+    console.log('Requesting grant session quote…')
+    const quote = await client.quoteGrantSession({
+      wallet,
+      signer: adminSigner,
+      sessionSigner,
+      permissions,
+      expiry,
+      register: false,
+      chainId: CHAIN_ID,
+      feeToken: usdcToken,
+      feeSpendLimit: 10_000_000n,
     })
+
+    state.pendingQuote = quote
+    state.pendingGrantOpts = grantOpts
+    state.quoteApproved = false
+
+    // Display the itemized quote
+    let quoteHtml = '<div class="banner info"><b>SESSION GRANT QUOTE</b> — review before approving. No transaction sent yet.</div>'
+    quoteHtml += '<div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px;margin-bottom:10px">'
+    for (const line of quote.lines || []) {
+      quoteHtml += `<div class="metric"><div class="metric-label">${escapeHtml(line.label)}</div><div class="metric-value">${escapeHtml(formatUnits(line.amount, line.decimals))} ${escapeHtml(line.symbol)}</div></div>`
+    }
+    quoteHtml += '</div>'
+    if (quote.balances?.length > 0) {
+      quoteHtml += '<div class="tiny muted" style="margin-top:8px"><b>Your balances:</b> '
+      quoteHtml += quote.balances.map((b) => `${escapeHtml(b.symbol)}: ${escapeHtml(formatUnits(b.balance, b.decimals))}`).join(' · ')
+      quoteHtml += '</div>'
+    }
+    quoteHtml += '<div style="margin-top:12px"><button id="approve-grant-btn" class="btn primary">Approve & Grant Session</button> <span class="tiny muted">This will send the on-chain authorization transaction.</span></div>'
+
+    el.sessionStatus.innerHTML = quoteHtml
+
+    // Wire the approve button
+    const approveBtn = document.getElementById('approve-grant-btn')
+    if (approveBtn) {
+      approveBtn.addEventListener('click', async () => {
+        approveBtn.disabled = true
+        approveBtn.textContent = 'Granting…'
+        try {
+          const { session, result } = await grantKorinSession(grantOpts)
+          state.altanaClient = client
+          state.adminSigner = adminSigner
+          state.adminPrivateKey = normalizedKey
+          state.agentWalletAddress = walletAddress
+          state.session = session
+          state.sessionSerialized = persistSession(session)
+          state.quoteApproved = true
+          state.pendingQuote = null
+
+          if (el.agentWalletInput) {
+            el.agentWalletInput.value = walletAddress
+          }
+
+          log('tx', `Altana session granted · wallet ${walletAddress.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
+          setToast(`Altana session granted — wallet ${walletAddress.slice(0, 12)}…`, 'success')
+          renderSession()
+          renderEscrow()
+          renderERC8004()
+        } catch (grantErr) {
+          console.error('Grant after quote failed:', grantErr)
+          setToast('Grant failed: ' + (grantErr?.message || String(grantErr)), 'error')
+          approveBtn.disabled = false
+          approveBtn.textContent = 'Approve & Grant Session'
+        }
+      })
+    }
+
+    setToast('Quote ready — review and approve to grant session', 'info')
+    return
 
     state.altanaClient = client
     state.adminSigner = adminSigner
