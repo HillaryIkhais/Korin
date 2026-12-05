@@ -70,14 +70,12 @@ export function createAdminSigner(privateKeyHex) {
  * @returns {Promise<{ session, result: import('@altananetwork/sdk').GrantSessionResult }>}
  */
 export async function grantKorinSession({ client, wallet, adminSigner, permissions, expiry, register = true }) {
-  const result = await grantSession({
-    client,
+  const result = await grantSession(
     wallet,
-    signer: adminSigner,
-    permissions,
-    expiry,
-    register,
-  })
+    adminSigner,
+    { permissions, expiry, register },
+    {}, // config: feeToken, agentIdentity
+  )
 
   if (result.status !== 'granted') {
     const failed = (result.legs || [])
@@ -102,7 +100,12 @@ export async function grantKorinSession({ client, wallet, adminSigner, permissio
  * @returns {Promise<import('@altananetwork/sdk').RevokeSessionResult>}
  */
 export async function revokeKorinSession({ client, wallet, adminSigner, session }) {
-  const result = await revokeSession({ client, wallet, signer: adminSigner, session })
+  const result = await revokeSession(
+    wallet,
+    adminSigner,
+    session,
+    {}, // options
+  )
 
   if (result.status !== 'revoked') {
     const failed = (result.legs || [])

@@ -163,12 +163,13 @@ API changes are reproduced</textarea>
           <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px">Altana session (employer admin key)</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <input id="admin-key" type="text" placeholder="0x admin private key" class="mono" style="flex:1;min-width:200px" />
+            <input id="usdc-token-input" type="text" placeholder="cUSDC token address" class="mono" style="flex:1;min-width:160px" value="0x4674d1729704975232110E6309A972CE9802848e" />
             <button id="grant-session-btn" class="btn primary">Grant session</button>
             <button id="revoke-btn" class="btn danger" disabled>Revoke session</button>
           </div>
           <div id="session-status" style="margin-top:8px"></div>
           <p class="tiny muted" style="margin-top:6px">
-            Spend cap: 5 USDC/day · allowlist: verifier contract only · expiry: 7 days · registered in KeyStore (publicly verifiable).
+            Spend cap: 5 USDC/day · calls: any contract · expiry: 7 days · registered in KeyStore (publicly verifiable).
             Revoking cuts the agent's access immediately; the next spend attempt reverts onchain.
           </p>
         </div>

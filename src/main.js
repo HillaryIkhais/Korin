@@ -69,6 +69,7 @@ const el = {
   toast: document.getElementById('toast'),
   // Altana session controls
   adminKeyInput: document.getElementById('admin-key'),
+  usdcTokenInput: document.getElementById('usdc-token-input'),
   grantSessionBtn: document.getElementById('grant-session-btn'),
   sessionStatus: document.getElementById('session-status'),
   // Receipt
@@ -439,15 +440,17 @@ async function grantSession() {
 
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60 // 7 days
 
-    // Spend cap: 5 USDC/day (6 decimals on Celo) for verification service payments
-    // Call allowlist: only the verifier service contract
+    // Spend cap: 5 USDC/day for verification service payments.
+    // Calls permission omitted — session can call any contract bounded by spend cap.
+    // Token address: cUSDC on Celo mainnet. Replace with your deployed verifier
+    // contract if you want to restrict calls.
+    const usdcToken = el.usdcTokenInput?.value.trim() || '0x4674d1729704975232110E6309A972CE9802848e'
     const { session, result } = await grantKorinSession({
       client,
       wallet,
       adminSigner,
       permissions: {
-        calls: [{ to: '0xKorinVerifier' }], // replace with deployed verifier address
-        spend: [{ limit: 5_000_000n, period: 'day', token: '0xCeloUSDC' }],
+        spend: [{ limit: 5_000_000n, period: 'day', token: usdcToken }],
       },
       expiry,
       register: true,
