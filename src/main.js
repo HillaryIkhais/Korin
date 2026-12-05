@@ -370,7 +370,7 @@ async function grantSession() {
     const balanceCELO = Number(formatUnits(balance, 18))
 
     if (balanceCELO < 0.01) {
-      toast(`Wallet ${walletAddress.slice(0, 10)}… needs CELO on Celo mainnet. Current: ${balanceCELO.toFixed(4)} CELO. Fund it with at least 13 CELO for Altana account provisioning.`, 'error')
+      toast(`Wallet ${walletAddress.slice(0, 10)}… needs CELO on Celo mainnet. Current: ${balanceCELO.toFixed(4)} CELO. Fund it with a small amount of CELO for gas.`, 'error')
       return
     }
 
@@ -380,8 +380,9 @@ async function grantSession() {
     const sessionPrivateKey = generatePrivateKey()
     const sessionSigner = createAdminSigner(sessionPrivateKey)
 
-    // Create wallet — provisions onchain (requires CELO for gas)
-    const wallet = await client.createWallet({ signer: adminSigner })
+    // Create wallet object locally — no onchain provisioning needed
+    // Wallet type is just { address } — the address is derived from the key
+    const wallet = { address: walletAddress }
 
     // Grant session
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
@@ -418,7 +419,7 @@ async function grantSession() {
     const msg = err?.message || String(err)
     let hint = msg
     if (msg.includes('CELO') || msg.includes('registration') || msg.includes('gas')) {
-      hint = `Altana requires ~13 CELO for account provisioning. You have 0.25 CELO. Get ~13 CELO on Celo mainnet (chainId 42220) for wallet ${state.walletAddress?.slice(0, 10) || 'your wallet'}…`
+      hint = `Altana needs CELO for onchain authorization. You have 0.25 CELO. The fee is ${msg}`
     } else if (msg.includes('CORS') || msg.includes('fetch')) {
       hint = 'Cannot reach Altana relay — check internet connection'
     }
