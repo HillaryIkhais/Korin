@@ -2,12 +2,22 @@
  * escrow.js — ERC-8183-style job escrow for KORIN.
  *
  * A maintainer funds a job tied to a GitHub issue with acceptance tests.
- * A coding agent works under a bounded Altana session wallet and submits a PR.
- * An independent evaluator runs CI checks. Passing releases payment; failure
- * or expiry triggers a refund.
+ * At funding time, the acceptance workflow file is read out of the
+ * repository at its base commit, hashed with SHA-256, and pinned as the
+ * immutable funding-time record. The agent cannot change it after funding.
+ *
+ * An independent evaluator runs CI at the submitted commit, verifies the
+ * workflow hash matches the pinned hash, and reports pass/fail. Passing
+ * releases payment; failure or expiry refunds the employer.
+ *
+ * The workflow hash pin is the core security property: if the agent rewrites
+ * the file that judges its own work, the hash observed at evaluation time
+ * no longer matches the pinned hash and no money moves.
  *
  * Pure, deterministic, testable without a live Celo connection. The contract
  * interface below is what gets deployed to Celo mainnet.
+ *
+ * @module escrow
  */
 
 /**
@@ -31,10 +41,18 @@
  * @property {string} evaluator — independent evaluator address
  * @property {string} paymentTx — transaction hash of released payment
  * @property {string} refundTx — transaction hash of refund
+ * @property {Object} trustedWorkflow — immutable funding-time record
+ *   @property {string} trustedWorkflow.workflowId — workflow filename
+ *   @property {string} trustedWorkflow.workflowHash — SHA-256 pinned at funding
+ *   @property {string} trustedWorkflow.baseCommit — base commit SHA
+ *   @property {string[]} trustedWorkflow.acceptanceTests
+ *   @property {number} trustedWorkflow.createdAt
  */
 
 /**
- * Create a new job escrow.
+ * Create a new job escrow. Pins the trusted acceptance workflow as the
+ * immutable funding-time record so the agent cannot rewrite its own exam.
+ *
  * @param {Object} params
  * @param {string} params.githubIssueUrl
  * @param {string} params.acceptanceTests
@@ -44,9 +62,11 @@
  * @param {string} params.employer
  * @param {number} params.deadlineAt
  * @param {string} params.id
+ * @param {Object} params.trustedWorkflow — recorded at funding time (immutable)
  * @returns {Job}
  */
-export function createJob(params) {
+export function createJob({ ...params }) {
+  const trustedWorkflow = params.trustedWorkflow || null
   return {
     id: params.id,
     githubIssueUrl: params.githubIssueUrl,
@@ -66,6 +86,7 @@ export function createJob(params) {
     evaluator: null,
     paymentTx: null,
     refundTx: null,
+    trustedWorkflow, // immutable funding-time record — agent cannot change this
   }
 }
 
@@ -106,15 +127,34 @@ export function submitPR(job, submission) {
 }
 
 /**
- * Record CI evaluation result.
+ * Record CI evaluation result. The evaluator reports the workflow hash it
+ * observed at the submitted commit; the escrow compares it against the
+ * pinned trusted workflow hash. If they differ, the agent tampered with its
+ * own exam and payment is refused.
+ *
  * @param {Job} job
- * @param {Object} evaluation — { evaluator, ciPassed }
+ * @param {Object} evaluation — { evaluator, ciPassed, workflowHashObserved, workflowTampered, commitMismatch, ... }
  * @returns {Object} { ok, reason }
  */
 export function evaluateCI(job, evaluation) {
   if (job.status !== 'in_progress') {
     return { ok: false, reason: 'job is not in progress' }
   }
+
+  // The workflow that ran must match the pinned funding-time workflow.
+  if (evaluation.workflowTampered || evaluation.commitMismatch) {
+    job.status = 'disputed'
+    job.evaluator = evaluation.evaluator
+    job.evaluatedAt = Date.now()
+    job.ciPassed = false
+    return {
+      ok: false,
+      reason: evaluation.workflowTampered
+        ? 'workflow tampered: observed hash does not match pinned hash'
+        : 'commit mismatch: CI ran against a different commit than submitted',
+    }
+  }
+
   job.evaluator = evaluation.evaluator
   job.ciPassed = evaluation.ciPassed
   job.evaluatedAt = Date.now()
@@ -127,7 +167,7 @@ export function evaluateCI(job, evaluation) {
 }
 
 /**
- * Release payment to the agent (CI passed).
+ * Release payment to the agent (CI passed and workflow intact).
  * @param {Job} job
  * @param {string} paymentTxHash
  * @returns {Object} { ok, reason }
@@ -142,10 +182,10 @@ export function releasePayment(job, paymentTxHash) {
 }
 
 /**
- * Refund the employer (CI failed or job expired).
+ * Refund the employer (CI failed, workflow tampered, or job expired).
  * @param {Job} job
  * @param {string} refundTxHash
- * @param {string} reason — 'ci_failed' | 'expired' | 'cancelled'
+ * @param {string} reason — 'ci_failed' | 'expired' | 'cancelled' | 'workflow_tampered'
  * @returns {Object} { ok, reason }
  */
 export function refund(job, refundTxHash, reason) {
@@ -178,5 +218,6 @@ export function validateJobParams(params) {
   if (!params.amount || params.amount <= 0) return { valid: false, reason: 'amount must be positive' }
   if (!params.employer) return { valid: false, reason: 'employer required' }
   if (!params.deadlineAt || params.deadlineAt <= Date.now()) return { valid: false, reason: 'deadline must be in the future' }
+  if (!params.trustedWorkflow) return { valid: false, reason: 'trustedWorkflow must be recorded at funding time' }
   return { valid: true, reason: null }
 }

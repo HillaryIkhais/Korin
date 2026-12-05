@@ -3,63 +3,234 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KORIN — code work that only gets paid when it passes</title>
+  <title>KORIN — the agent cannot rewrite its own exam</title>
   <link rel="stylesheet" href="src/style.css" />
+  <style>
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .form-group label {
+      display: block; font-size: 11px; text-transform: uppercase;
+      letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 4px;
+    }
+    .form-group input, .form-group textarea, .form-group select {
+      width: 100%; background: var(--surface-hover); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 8px 10px; font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .banner {
+      border-radius: 8px; padding: 12px 14px; font-size: 13px;
+      margin-bottom: 14px; line-height: 1.5;
+    }
+    .banner.info { background: rgba(34,211,238,0.08); border: 1px solid rgba(34,211,238,0.3); color: #a5f3fc; }
+    .banner.danger { background: rgba(248,113,113,0.12); border: 1px solid rgba(248,113,113,0.35); color: #fecaca; }
+    .banner.success { background: rgba(74,222,128,0.1); border: 1px solid rgba(74,222,128,0.32); color: #bbf7d0; }
+    .banner.warning { background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.35); color: #fde68a; }
+    .banner b { color: #fff; }
+    .metric {
+      background: var(--surface-hover); border-radius: 8px; padding: 12px 14px;
+    }
+    .metric-label {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+      color: var(--text-muted); margin-bottom: 4px;
+    }
+    .metric-value {
+      font-size: 18px; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }
+    .metric-value.safe { color: var(--success); }
+    .metric-value.danger { color: var(--danger); }
+    .metric-value.warning { color: var(--warning); }
+    .hash { font-size: 11px; word-break: break-all; }
+    .hash-ok { color: var(--success); }
+    .hash-bad { color: var(--danger); }
+    .steps { display: flex; flex-direction: column; gap: 10px; }
+    .step {
+      display: flex; align-items: center; gap: 12px;
+      background: var(--surface-hover); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px 14px;
+    }
+    .step-num {
+      width: 26px; height: 26px; border-radius: 50%;
+      background: var(--accent); color: #000; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; font-size: 13px;
+      flex-shrink: 0;
+    }
+    .step-body { flex: 1; min-width: 0; }
+    .step-title { font-weight: 600; font-size: 13px; }
+    .step-sub { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+    .commit-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px;
+      margin-bottom: 8px; cursor: pointer; background: var(--surface-hover);
+    }
+    .commit-row:hover { border-color: var(--accent); }
+    .commit-row.selected { border-color: var(--accent); background: rgba(34,211,238,0.08); }
+    .commit-sha {
+      font-family: ui-monospace, monospace; font-size: 12px;
+      color: var(--accent); flex-shrink: 0;
+    }
+    .commit-subject { flex: 1; font-size: 13px; min-width: 0; }
+    .log {
+      background: #0b0c10; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; max-height: 280px; overflow-y: auto;
+      font-family: ui-monospace, monospace; font-size: 12px;
+    }
+    .log-line { padding: 5px 0; border-bottom: 1px solid #17181d; display: flex; gap: 10px; }
+    .log-line:last-child { border-bottom: none; }
+    .log-kind {
+      font-size: 9px; font-weight: 700; text-transform: uppercase;
+      padding: 2px 6px; border-radius: 4px; height: fit-content; white-space: nowrap;
+    }
+    .log-kind.tx { background: rgba(74,222,128,0.15); color: var(--success); }
+    .log-kind.revert { background: rgba(248,113,113,0.18); color: var(--danger); }
+    .log-kind.info { background: rgba(34,211,238,0.12); color: var(--accent); }
+    .log-text { flex: 1; word-break: break-word; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: var(--text-muted); }
+    .tiny { font-size: 11px; }
+  </style>
 </head>
 <body>
   <header>
     <div class="header-left">
-      <div class="logo">KORIN<span> · Celo job escrow</span></div>
-      <div class="tagline">CI-gated agent payment · ERC-8183 escrow · Altana bounded wallet · Self Agent ID</div>
+      <div class="logo">KORIN<span> · CI-gated job escrow</span></div>
+      <div class="tagline">Acceptance tests are pinned before the agent starts. The evidence decides the payment.</div>
     </div>
     <div class="status">
-      <span id="mode-dot" class="dot mock">● MOCK</span>
-      <span id="mode-label">Mock (fixtures, no mainnet)</span>
+      <span id="mode-dot" class="dot live">● LOCAL EVM</span>
+      <span id="mode-label" class="mono">Hardhat local chain</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <button id="connect-btn" class="btn">Connect Celo</button>
-      <button id="create-btn" class="btn primary">Create job from issue</button>
-      <button id="refresh-btn" class="btn">Reset</button>
+      <button id="refresh-btn" class="btn">Refresh</button>
     </div>
   </header>
 
   <div id="toast" class="toast"></div>
 
   <main>
-    <div class="connect-bar">
-      <strong>How KORIN works:</strong>
-      <ol style="margin:0;padding-left:18px;font-size:12px;color:var(--text-muted)">
-        <li>Maintainer opens a GitHub issue and defines acceptance tests.</li>
-        <li>Job is funded in stablecoins (cUSDC/cCELO on Celo).</li>
-        <li>A coding agent works under a bounded Altana session wallet.</li>
-        <li>Agent submits a PR with commit hash; independent evaluator runs CI.</li>
-        <li>Passing checks release payment. Failed or expired work triggers refund.</li>
-      </ol>
-      <p style="font-size:11px;color:var(--text-muted);margin-top:8px">
-        Default mode is <strong>mock</strong> (deterministic fixtures, no mainnet). Switch to live only with real Celo credentials and Altana configuration.
-      </p>
+    <div class="banner info" id="env-banner">
+      <b>LOCAL EVM CHAIN (chainId 31337).</b> The escrow below is the real <span class="mono">KorinEscrow.sol</span>
+      contract running on a local Hardhat node, so the demo needs no funded wallet. The CI that judges each
+      submission is real too: it checks the submitted commit out of a real git repository and runs that
+      repository's own acceptance tests. Deployment target is Celo mainnet via the Altana session wallet.
     </div>
 
     <section>
-      <h2 class="section-title"><span class="icon">📋</span>Active jobs</h2>
-      <div id="jobs-table"></div>
+      <h2 class="section-title"><span class="icon">1️⃣</span>The job</h2>
+      <div class="card">
+        <div class="form-grid">
+          <div class="form-group">
+            <label>GitHub issue</label>
+            <input id="issueUrl" value="https://github.com/HillaryIkhais/CRUX/issues/412" />
+          </div>
+          <div class="form-group">
+            <label>Repository</label>
+            <input id="repository" value="HillaryIkhais/CRUX" />
+          </div>
+          <div class="form-group">
+            <label>Amount (USDC)</label>
+            <input id="amount" value="250" />
+          </div>
+          <div class="form-group">
+            <label>Employer</label>
+            <input id="employer" class="mono" value="0xMaintainer" />
+          </div>
+          <div class="form-group" style="grid-column: span 2;">
+            <label>Acceptance tests (one per line) — pinned at funding time</label>
+            <textarea id="acceptanceTests" rows="3">Build must pass
+QNX 8.0 support returns exit code 0
+API changes are reproduced</textarea>
+          </div>
+          <div class="form-group" style="grid-column: span 2;">
+            <label>Acceptance workflow file</label>
+            <input id="workflowFile" value=".github/workflows/acceptance.yml" />
+          </div>
+          <div class="form-group">
+            <label>Base commit (SHA)</label>
+            <input id="baseCommit" value="4a67d48a77097b279f24de9eb6dadf21e8701a63" />
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="fund-btn" class="btn primary">Fund the job — pin the workflow hash</button>
+          <span id="pinned-hash" class="mono tiny muted"></span>
+        </div>
+        <div style="margin-top:12px;padding:10px;background:var(--surface-hover);border:1px solid var(--border);border-radius:6px">
+          <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px">Altana session (employer admin key)</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="admin-key" type="text" placeholder="0x admin private key" class="mono" style="flex:1;min-width:200px" />
+            <button id="grant-session-btn" class="btn primary">Grant session</button>
+            <button id="revoke-btn" class="btn danger" disabled>Revoke session</button>
+          </div>
+          <div id="session-status" style="margin-top:8px"></div>
+          <p class="tiny muted" style="margin-top:6px">
+            Spend cap: 5 USDC/day · allowlist: verifier contract only · expiry: 7 days · registered in KeyStore (publicly verifiable).
+            Revoking cuts the agent's access immediately; the next spend attempt reverts onchain.
+          </p>
+        </div>
+      </div>
     </section>
 
     <section>
-      <h2 class="section-title"><span class="icon">⚖️</span>Create job from GitHub issue</h2>
-      <div id="create-form"></div>
+      <h2 class="section-title"><span class="icon">2️⃣</span>Repository under review — real commits</h2>
+      <div class="card">
+        <p class="tiny muted" style="margin-bottom:10px">
+          Pick the commit the agent submitted. KORIN does not trust this choice — it reads the workflow file
+          out of the commit itself and runs the tests at that commit.
+        </p>
+        <div id="commit-list"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button id="submit-btn" class="btn primary">Agent submits the selected commit</button>
+          <button id="evaluate-btn" class="btn primary">Independent evaluator runs CI</button>
+          <button id="refund-btn" class="btn danger">Employer refunds</button>
+        </div>
+      </div>
     </section>
 
-    <section id="evidence-section">
-      <h2 class="section-title"><span class="icon">🔐</span>Evidence record</h2>
-      <div id="evidence-box"></div>
+    <section>
+      <h2 class="section-title"><span class="icon">3️⃣</span>The verdict</h2>
+      <div class="card" id="verdict-box"></div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">🧾</span>Signed acceptance receipt</h2>
+      <div class="card">
+        <div id="receipt-box"></div>
+        <div style="margin-top:10px">
+          <button id="verify-receipt-btn" class="btn">Verify receipt signature</button>
+          <p class="tiny muted" style="margin-top:6px">
+            The receipt is a signed, inspectable acceptance record: original repo, base commit,
+            workflow hash pinned vs observed, submitted PR + head SHA, test results, evaluator
+            signature, and receipt hash. Anyone can verify it without trusting KORIN.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">4️⃣</span>Escrow state onchain</h2>
+      <div class="card">
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));gap:12px" id="escrow-state"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">📜</span>Onchain evidence</h2>
+      <div class="card">
+        <div class="log" id="log"></div>
+      </div>
     </section>
   </main>
 
   <div class="hint">
-    KORIN is a product-demo build for the Celo Agents Open for Business hackathon (closes Dec 7, 10:00am WAT).
-    It protects maintainers from paying for incomplete agent work — payment releases only when acceptance CI passes.
-    Live mainnet signing requires Celo credentials + Altana configuration (see src/altana-wallet.js, src/escrow.js).
+    KORIN — code work that only gets paid when it passes. Celo Agents Open for Business hackathon entry.
+    Contract: <span class="mono">contracts/KorinEscrow.sol</span> · CI runner:
+    <span class="mono">scripts/korin-server.cjs</span> · reviewed repository:
+    <span class="mono">demo/repo</span>.
   </div>
 
   <script type="module" src="src/main.js"></script>

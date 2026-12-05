@@ -1,6 +1,5 @@
-node_modules/
-dist/
-.env
-.env.local
-*.log
-.DS_Store
+node_modules
+dist
+demo/repo/.git
+demo/repo/node_modules
+demo/recording/.source

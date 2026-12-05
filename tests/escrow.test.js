@@ -8,7 +8,7 @@ import {
   createJob,
   assignAgent,
   submitPR,
-  evaluateCI,
+  evaluateCI as escrowEvaluateCI,
   releasePayment,
   refund,
   isExpired,
@@ -17,187 +17,261 @@ import {
 
 const now = Date.now()
 const future = now + 7 * 86400000
+const past = now - 1000
+
+const trustedWorkflow = {
+  workflowId: '.github/workflows/acceptance.yml',
+  workflowHash: 'aaaa'.repeat(16),
+  baseCommit: 'abc123',
+  acceptanceTests: ['Build must pass'],
+  createdAt: now,
+}
 
 // ---------------------------------------------------------------------------
-// createJob
+// createJob — immutable funding-time record
 // ---------------------------------------------------------------------------
 
 const job = createJob({
   id: 'job_1',
-  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/42',
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/412',
   acceptanceTests: 'Build must pass\nQNX 8.0 support returns exit code 0',
   repository: 'HillaryIkhais/CRUX',
-  amount: 10000,
-  token: '0xcUSDC',
-  employer: '0xEmployer',
+  amount: 250000000,
+  token: '0xCeloUSDC',
+  employer: '0xMaintainer',
   deadlineAt: future,
+  trustedWorkflow,
 })
 
 assert.strictEqual(job.id, 'job_1')
-assert.strictEqual(job.repository, 'HillaryIkhais/CRUX')
-assert.strictEqual(job.amount, 10000)
-assert.strictEqual(job.employer, '0xEmployer')
-assert.strictEqual(job.agent, null)
 assert.strictEqual(job.status, 'open')
-assert.strictEqual(job.prUrl, null)
+assert.strictEqual(job.agent, null)
 assert.strictEqual(job.commitHash, null)
 assert.strictEqual(job.ciPassed, false)
 assert.strictEqual(job.paymentTx, null)
 assert.strictEqual(job.refundTx, null)
-assert.ok(job.createdAt <= now + 1000, 'createdAt is recent')
+assert.deepStrictEqual(job.trustedWorkflow, trustedWorkflow, 'trustedWorkflow pinned and immutable')
+assert.strictEqual(job.trustedWorkflow.workflowHash, 'aaaa'.repeat(16))
 
-// ---------------------------------------------------------------------------
-// assignAgent
-// ---------------------------------------------------------------------------
-
-const assignResult = assignAgent(job, '0xAgent')
-assert.strictEqual(assignResult.ok, true)
-assert.strictEqual(job.agent, '0xAgent')
-assert.strictEqual(job.status, 'in_progress')
-
-// Cannot assign to a non-open job
-const assignResult2 = assignAgent(job, '0xAgent2')
-assert.strictEqual(assignResult2.ok, false)
-assert.strictEqual(assignResult2.reason, 'job is not open')
-
-// ---------------------------------------------------------------------------
-// submitPR
-// ---------------------------------------------------------------------------
-
-const submitResult = submitPR(job, {
-  prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/43',
-  commitHash: 'abc123def',
-  agentAddress: '0xAgent',
-})
-assert.strictEqual(submitResult.ok, true)
-assert.strictEqual(job.prUrl, 'https://github.com/HillaryIkhais/CRUX/pull/43')
-assert.strictEqual(job.commitHash, 'abc123def')
-
-// Wrong agent cannot submit
-const submitResult2 = submitPR(job, {
-  prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/44',
-  commitHash: 'def456',
-  agentAddress: '0xOther',
-})
-assert.strictEqual(submitResult2.ok, false)
-
-// ---------------------------------------------------------------------------
-// evaluateCI
-// ---------------------------------------------------------------------------
-
-const evalPass = evaluateCI(job, {
-  evaluator: '0xEvaluator',
-  ciPassed: true,
-})
-assert.strictEqual(evalPass.ok, true)
-assert.strictEqual(job.status, 'completed')
-assert.strictEqual(job.ciPassed, true)
-assert.strictEqual(job.evaluator, '0xEvaluator')
-assert.ok(job.evaluatedAt > 0)
-
-// Reset for failed CI test
-const job2 = createJob({
-  id: 'job_2',
-  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/43',
-  acceptanceTests: 'Test must pass',
+// Missing trustedWorkflow → invalid
+const invalid = validateJobParams({
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
   repository: 'HillaryIkhais/CRUX',
-  amount: 5000,
-  token: '0xcUSDC',
-  employer: '0xEmployer',
+  amount: 100,
+  employer: '0xMaintainer',
   deadlineAt: future,
 })
-assignAgent(job2, '0xAgent2')
-submitPR(job2, {
-  prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/44',
-  commitHash: 'def456',
-  agentAddress: '0xAgent2',
-})
-
-const evalFail = evaluateCI(job2, {
-  evaluator: '0xEvaluator',
-  ciPassed: false,
-})
-assert.strictEqual(evalFail.ok, true)
-assert.strictEqual(job2.status, 'disputed')
-assert.strictEqual(job2.ciPassed, false)
-
-// ---------------------------------------------------------------------------
-// releasePayment
-// ---------------------------------------------------------------------------
-
-const releaseResult = releasePayment(job, '0xPaymentTx')
-assert.strictEqual(releaseResult.ok, true)
-assert.strictEqual(job.status, 'paid')
-assert.strictEqual(job.paymentTx, '0xPaymentTx')
-
-// Cannot release payment twice
-const releaseResult2 = releasePayment(job, '0xPaymentTx2')
-assert.strictEqual(releaseResult2.ok, false)
-
-// ---------------------------------------------------------------------------
-// refund
-// ---------------------------------------------------------------------------
-
-const refundResult = refund(job2, '0xRefundTx', 'ci_failed')
-assert.strictEqual(refundResult.ok, true)
-assert.strictEqual(job2.status, 'refunded')
-assert.strictEqual(job2.refundTx, '0xRefundTx')
-
-// Cannot refund a paid job
-const refundResult2 = refund(job, '0xRefundTx2', 'ci_failed')
-assert.strictEqual(refundResult2.ok, false)
-
-// ---------------------------------------------------------------------------
-// isExpired
-// ---------------------------------------------------------------------------
-
-const expiredJob = createJob({
-  id: 'job_expired',
-  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/44',
-  acceptanceTests: 'Test',
-  repository: 'HillaryIkhais/CRUX',
-  amount: 1000,
-  token: '0xcUSDC',
-  employer: '0xEmployer',
-  deadlineAt: now - 1000, // in the past
-})
-assert.strictEqual(isExpired(expiredJob), true)
-assert.strictEqual(isExpired(job), false)
+assert.strictEqual(invalid.valid, false)
+assert.strictEqual(invalid.reason, 'trustedWorkflow must be recorded at funding time')
 
 // ---------------------------------------------------------------------------
 // validateJobParams
 // ---------------------------------------------------------------------------
 
-assert.strictEqual(validateJobParams({
-  githubIssueUrl: 'https://github.com/o/r/issues/1',
-  repository: 'o/r',
+const valid = validateJobParams({
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  repository: 'HillaryIkhais/CRUX',
   amount: 100,
-  employer: '0xE',
+  employer: '0xMaintainer',
   deadlineAt: future,
-}).valid, true)
+  trustedWorkflow,
+})
+assert.strictEqual(valid.valid, true)
 
-assert.strictEqual(validateJobParams({
-  githubIssueUrl: '',
-  repository: 'o/r',
+const noRepo = validateJobParams({
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
   amount: 100,
-  employer: '0xE',
+  employer: '0xMaintainer',
   deadlineAt: future,
-}).valid, false)
+  trustedWorkflow,
+})
+assert.strictEqual(noRepo.valid, false)
+assert.strictEqual(noRepo.reason, 'repository required')
 
-assert.strictEqual(validateJobParams({
-  githubIssueUrl: 'https://github.com/o/r/issues/1',
-  repository: 'o/r',
-  amount: 0,
-  employer: '0xE',
-  deadlineAt: future,
-}).valid, false)
-
-assert.strictEqual(validateJobParams({
-  githubIssueUrl: 'https://github.com/o/r/issues/1',
-  repository: 'o/r',
+const pastDeadline = validateJobParams({
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  repository: 'HillaryIkhais/CRUX',
   amount: 100,
-  employer: '0xE',
-  deadlineAt: now - 1000,
-}).valid, false)
+  employer: '0xMaintainer',
+  deadlineAt: past,
+  trustedWorkflow,
+})
+assert.strictEqual(pastDeadline.valid, false)
+assert.strictEqual(pastDeadline.reason, 'deadline must be in the future')
+
+// ---------------------------------------------------------------------------
+// assignAgent
+// ---------------------------------------------------------------------------
+
+const openJob = createJob({
+  id: 'job_2',
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  acceptanceTests: 'Build must pass',
+  repository: 'HillaryIkhais/CRUX',
+  amount: 100,
+  token: '0xCeloUSDC',
+  employer: '0xMaintainer',
+  deadlineAt: future,
+  trustedWorkflow,
+})
+
+const assigned = assignAgent(openJob, '0xAgent')
+assert.strictEqual(assigned.ok, true)
+assert.strictEqual(openJob.agent, '0xAgent')
+assert.strictEqual(openJob.status, 'in_progress')
+
+// Cannot assign after deadline
+const expiredJob = createJob({
+  id: 'job_3',
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  acceptanceTests: 'Build must pass',
+  repository: 'HillaryIkhais/CRUX',
+  amount: 100,
+  token: '0xCeloUSDC',
+  employer: '0xMaintainer',
+  deadlineAt: past,
+  trustedWorkflow,
+})
+const lateAssign = assignAgent(expiredJob, '0xAgent')
+assert.strictEqual(lateAssign.ok, false)
+assert.strictEqual(lateAssign.reason, 'job deadline has passed')
+
+// ---------------------------------------------------------------------------
+// submitPR
+// ---------------------------------------------------------------------------
+
+const submitted = submitPR(openJob, {
+  prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/43',
+  commitHash: 'def456',
+  agentAddress: '0xAgent',
+})
+assert.strictEqual(submitted.ok, true)
+assert.strictEqual(openJob.prUrl, 'https://github.com/HillaryIkhais/CRUX/pull/43')
+assert.strictEqual(openJob.commitHash, 'def456')
+
+// Wrong agent cannot submit
+const wrongAgent = submitPR(openJob, {
+  prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/44',
+  commitHash: 'def457',
+  agentAddress: '0xOther',
+})
+assert.strictEqual(wrongAgent.ok, false)
+assert.strictEqual(wrongAgent.reason, 'submitter is not the assigned agent')
+
+// ---------------------------------------------------------------------------
+// escrowEvaluateCI — workflow hash comparison
+// ---------------------------------------------------------------------------
+
+// Workflow intact + tests pass → completed
+const passEval = escrowEvaluateCI(openJob, {
+  evaluator: '0xEvaluator',
+  ciPassed: true,
+  workflowHashObserved: 'aaaa'.repeat(16),
+  workflowTampered: false,
+  commitMismatch: false,
+})
+assert.strictEqual(passEval.ok, true)
+assert.strictEqual(openJob.status, 'completed')
+assert.strictEqual(openJob.ciPassed, true)
+
+// Reset job for failure case
+const failJob = createJob({
+  id: 'job_4',
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  acceptanceTests: 'Build must pass',
+  repository: 'HillaryIkhais/CRUX',
+  amount: 100,
+  token: '0xCeloUSDC',
+  employer: '0xMaintainer',
+  deadlineAt: future,
+  trustedWorkflow,
+})
+assignAgent(failJob, '0xAgent')
+submitPR(failJob, { prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/45', commitHash: 'def458', agentAddress: '0xAgent' })
+
+// Workflow tampered → disputed, no payment
+const tamperedEval = escrowEvaluateCI(failJob, {
+  evaluator: '0xEvaluator',
+  ciPassed: true,
+  workflowHashObserved: 'bbbb'.repeat(16),
+  workflowTampered: true,
+  commitMismatch: false,
+})
+assert.strictEqual(tamperedEval.ok, false)
+assert.ok(tamperedEval.reason.includes('tampered'))
+assert.strictEqual(failJob.status, 'disputed')
+assert.strictEqual(failJob.ciPassed, false)
+
+// Commit mismatch → rejected
+const mismatchJob = createJob({
+  id: 'job_5',
+  githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/1',
+  acceptanceTests: 'Build must pass',
+  repository: 'HillaryIkhais/CRUX',
+  amount: 100,
+  token: '0xCeloUSDC',
+  employer: '0xMaintainer',
+  deadlineAt: future,
+  trustedWorkflow,
+})
+assignAgent(mismatchJob, '0xAgent')
+submitPR(mismatchJob, { prUrl: 'https://github.com/HillaryIkhais/CRUX/pull/46', commitHash: 'def459', agentAddress: '0xAgent' })
+
+const mismatchEval = escrowEvaluateCI(mismatchJob, {
+  evaluator: '0xEvaluator',
+  ciPassed: true,
+  workflowHashObserved: 'aaaa'.repeat(16),
+  workflowTampered: false,
+  commitMismatch: true,
+})
+assert.strictEqual(mismatchEval.ok, false)
+assert.ok(mismatchEval.reason.includes('mismatch'))
+assert.strictEqual(mismatchJob.status, 'disputed')
+
+// ---------------------------------------------------------------------------
+// releasePayment — only from completed
+// ---------------------------------------------------------------------------
+
+const release = releasePayment(openJob, '0xpayment_tx_123')
+assert.strictEqual(release.ok, true)
+assert.strictEqual(openJob.status, 'paid')
+assert.strictEqual(openJob.paymentTx, '0xpayment_tx_123')
+
+// Cannot release twice
+const doubleRelease = releasePayment(openJob, '0xpayment_tx_456')
+assert.strictEqual(doubleRelease.ok, false)
+assert.strictEqual(doubleRelease.reason, 'job is not completed')
+
+// ---------------------------------------------------------------------------
+// refund — from disputed or open
+// ---------------------------------------------------------------------------
+
+const refunded = refund(failJob, '0xrefund_tx_123', 'ci_failed')
+assert.strictEqual(refunded.ok, true)
+assert.strictEqual(failJob.status, 'refunded')
+assert.strictEqual(failJob.refundTx, '0xrefund_tx_123')
+
+// Cannot refund twice
+const doubleRefund = refund(failJob, '0xrefund_tx_456', 'ci_failed')
+assert.strictEqual(doubleRefund.ok, false)
+assert.strictEqual(doubleRefund.reason, 'job already settled')
+
+// Cannot refund a paid job
+const paidRefund = refund(openJob, '0xrefund_tx_789', 'ci_failed')
+assert.strictEqual(paidRefund.ok, false)
+
+// ---------------------------------------------------------------------------
+// isExpired
+// ---------------------------------------------------------------------------
+
+assert.strictEqual(isExpired(createJob({
+  id: 'j', githubIssueUrl: 'u', acceptanceTests: 't', repository: 'r',
+  amount: 1, token: '0x', employer: '0x', deadlineAt: past, trustedWorkflow,
+})), true, 'past deadline is expired')
+
+assert.strictEqual(isExpired(createJob({
+  id: 'j', githubIssueUrl: 'u', acceptanceTests: 't', repository: 'r',
+  amount: 1, token: '0x', employer: '0x', deadlineAt: future, trustedWorkflow,
+})), false, 'future deadline is not expired')
 
 console.log('escrow.test.js: all assertions passed')

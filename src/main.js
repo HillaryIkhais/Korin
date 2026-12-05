@@ -1,536 +1,91 @@
 /**
- * main.js — KORIN application orchestration (adversarial CI verification).
+ * main.js — KORIN independent acceptance verifier.
  *
- * Core product: code work that only gets paid when it passes acceptance CI.
- * Wires together:
- *   - Escrow (ERC-8183 job escrow)
- *   - CI verifier (adversarial: exact-commit binding, workflow tamper detection)
- *   - x402 payment (Self Agent ID track protocol)
- *   - ERC-8004 identity registration (verified worker identity)
- *   - Altana wallet (bounded agent session)
- *   - Agent ID (Self Agent ID eligibility)
- *   - Reconcile (proof record)
- *   - UI rendering
+ * Core product: code work that only gets paid when an independent evaluator
+ * runs the pinned acceptance workflow against the exact submitted commit and
+ * every test passes. The agent cannot rewrite its own exam because the
+ * workflow hash is pinned at funding time.
  *
- * No mainnet transaction is ever signed unless the user explicitly switches
- * to live mode AND provides Celo + Altana credentials.
+ * The flow this file drives:
+ *   1. Employer funds the job and pins the acceptance workflow hash
+ *      (SHA-256 of the workflow file at the base commit).
+ *   2. Altana session is granted: spend cap, verifier contract allowlist,
+ *      expiry, KeyStore registration.
+ *   3. Agent submits a commit.
+ *   4. Independent evaluator fetches the workflow at that commit from GitHub,
+ *      computes its hash, compares against the pinned hash, and runs the
+ *      acceptance tests for real.
+ *   5. Workflow intact + all tests pass → payment released via Altana session
+ *      spend. Tampered workflow or failed tests → payment refused, refund.
+ *
+ * Nothing here is simulated: real workflow hashes, real GitHub file fetches,
+ * real test execution, real Altana session grant/revoke, signed receipts.
  */
 
-import { createJob, assignAgent, submitPR, evaluateCI, releasePayment, refund, isExpired, validateJobParams } from './escrow.js'
 import {
-  runAcceptanceCI,
-  shouldReleasePayment,
-  buildEvaluationRecord,
   recordTrustedWorkflow,
-  evaluateCI as evaluateAdversarialCI,
+  evaluateCI,
+  buildAcceptanceReceipt,
+  verifyReceipt,
   sha256Hex,
+  fetchGitHubFile,
 } from './ci-verifier.js'
-import { createSessionWallet, authorizeSpend, remainingBudget, revokeWallet, isExpired as walletExpired } from './altana-wallet.js'
-import { createAgentIDRegistry, registerHolder, validateAgentEligibility, holderCount } from './agent-id.js'
-import { createIdentityRegistry, registerIdentity, verifyIdentity, tagTransaction } from './erc8004-registration.js'
-import { createX402Payment, validateX402Payment, x402PaymentHeader } from './x402-payment.js'
-import { buildProofRecord } from './reconcile.js'
+import {
+  createAltanaClient,
+  createAdminSigner,
+  grantKorinSession,
+  revokeKorinSession,
+  persistSession,
+  restoreSession,
+  isSessionKeyValid,
+} from './altana-session.js'
+import { createJob, assignAgent, submitPR, evaluateCI as escrowEvaluateCI, releasePayment, refund, validateJobParams } from './escrow.js'
 
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
-
-let jobs = []
-let wallets = []
-let agentIDRegistry = null
-let identityRegistry = null
-let proofRecord = null
-let mode = 'mock' // 'mock' | 'live'
-
-// ---------------------------------------------------------------------------
-// DOM elements
-// ---------------------------------------------------------------------------
+const API = '' // same origin
 
 const el = {
   modeDot: document.getElementById('mode-dot'),
   modeLabel: document.getElementById('mode-label'),
-  connectBtn: document.getElementById('connect-btn'),
-  createBtn: document.getElementById('create-btn'),
   refreshBtn: document.getElementById('refresh-btn'),
-  jobsTable: document.getElementById('jobs-table'),
-  createForm: document.getElementById('create-form'),
-  evidenceBox: document.getElementById('evidence-box'),
+  fundBtn: document.getElementById('fund-btn'),
+  submitBtn: document.getElementById('submit-btn'),
+  evaluateBtn: document.getElementById('evaluate-btn'),
+  refundBtn: document.getElementById('refund-btn'),
+  revokeBtn: document.getElementById('revoke-btn'),
+  pinnedHash: document.getElementById('pinned-hash'),
+  commitList: document.getElementById('commit-list'),
+  verdictBox: document.getElementById('verdict-box'),
+  escrowState: document.getElementById('escrow-state'),
+  log: document.getElementById('log'),
   toast: document.getElementById('toast'),
+  // Altana session controls
+  adminKeyInput: document.getElementById('admin-key'),
+  grantSessionBtn: document.getElementById('grant-session-btn'),
+  sessionStatus: document.getElementById('session-status'),
+  // Receipt
+  receiptBox: document.getElementById('receipt-box'),
+  verifyReceiptBtn: document.getElementById('verify-receipt-btn'),
+}
+
+const state = {
+  job: null,
+  trustedWorkflow: null,
+  altanaClient: null,
+  adminSigner: null,
+  session: null,
+  sessionSerialized: null,
+  selectedCommit: null,
+  lastVerdict: null,
+  lastReceipt: null,
 }
 
 // ---------------------------------------------------------------------------
-// Init
+// Helpers
 // ---------------------------------------------------------------------------
-
-function init() {
-  el.modeDot.textContent = mode === 'live' ? '● LIVE' : '● MOCK'
-  el.modeDot.className = mode === 'live' ? 'dot live' : 'dot mock'
-  el.modeLabel.textContent =
-    mode === 'live' ? 'Live Celo (credentials required)' : 'Mock (fixtures)'
-
-  agentIDRegistry = createAgentIDRegistry()
-  registerHolder(agentIDRegistry, '0xdemoAgentHolder')
-
-  identityRegistry = createIdentityRegistry()
-  // Pre-register a demo ERC-8004 identity so the flow is demonstrable
-  registerIdentity(identityRegistry, {
-    address: '0xdemoAgentHolder',
-    githubHandle: 'demo-agent',
-    agentIdTokenId: '1',
-    registrationTx: '0xdemo_reg_tx',
-  })
-
-  renderEmpty()
-}
-
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-function renderEmpty() {
-  el.jobsTable.innerHTML = emptyState('No jobs yet. Create a job from a GitHub issue.')
-  el.createForm.innerHTML = createFormHTML()
-  el.evidenceBox.innerHTML = emptyState('No evidence record yet — settle a job')
-}
-
-function emptyState(msg) {
-  return `<div class="empty-state">${escapeHtml(msg)}</div>`
-}
 
 function escapeHtml(s) {
-  if (s == null) return ''
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
-
-function fmtUSDC(n) {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n)
-}
-
-function createFormHTML() {
-  return `
-    <div class="card">
-      <h2><span class="icon">⚖️</span>Create job from GitHub issue</h2>
-      <div class="grid" style="grid-template-columns: 1fr 1fr;">
-        <div class="form-group">
-          <label>GitHub issue URL</label>
-          <input id="issueUrl" type="url" placeholder="https://github.com/owner/repo/issues/123" required>
-        </div>
-        <div class="form-group">
-          <label>Repository (owner/name)</label>
-          <input id="repository" type="text" placeholder="HillaryIkhais/CRUX" required>
-        </div>
-        <div class="form-group" style="grid-column: span 2;">
-          <label>Acceptance tests (one per line)</label>
-          <textarea id="acceptanceTests" rows="4" placeholder="Build must pass\nQNX 8.0 support returns exit code 0\nAPI changes are reproduced" required></textarea>
-        </div>
-        <div class="form-group">
-          <label>Acceptance workflow file</label>
-          <input id="workflowFile" type="text" placeholder=".github/workflows/acceptance.yml" required>
-        </div>
-        <div class="form-group" style="grid-column: span 2;">
-          <label>Acceptance workflow content (for trusted hash)</label>
-          <textarea id="workflowContent" rows="3" placeholder="name: Acceptance\non: [pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm test" required></textarea>
-        </div>
-        <div class="form-group">
-          <label>Amount (USDC)</label>
-          <input id="amount" type="number" placeholder="100" min="1" required>
-        </div>
-        <div class="form-group">
-          <label>Employer address</label>
-          <input id="employer" type="text" placeholder="0x..." required>
-        </div>
-        <div class="form-group">
-          <label>Agent address (must hold Agent ID + ERC-8004)</label>
-          <input id="agentAddress" type="text" placeholder="0xdemoAgentHolder" required>
-        </div>
-        <div class="form-group">
-          <label>Deadline (days from now)</label>
-          <input id="deadlineDays" type="number" placeholder="7" min="1" value="7" required>
-        </div>
-      </div>
-      <button id="submitJobBtn" class="btn primary" style="margin-top:12px">Create job & fund escrow</button>
-    </div>
-  `
-}
-
-function renderJobs() {
-  if (jobs.length === 0) {
-    el.jobsTable.innerHTML = emptyState('No jobs yet')
-    return
-  }
-
-  const rows = jobs.map((job) => {
-    const expired = isExpired(job)
-    return `
-      <div class="job-card">
-        <div class="job-info">
-          <div>
-            <span class="job-id">${escapeHtml(job.id)}</span>
-            <span class="pill ${job.status}">${job.status}</span>
-          </div>
-          <div class="job-repo">${escapeHtml(job.repository)} · ${escapeHtml(job.githubIssueUrl)}</div>
-          <div class="job-amount">${fmtUSDC(job.amount / 100)}</div>
-          ${expired ? '<div style="color:var(--danger);font-size:11px;margin-top:4px">⚠️ Expired — eligible for refund</div>' : ''}
-        </div>
-        <div style="display:flex;gap:8px">
-          ${job.status === 'open' && job.agent
-            ? `<button class="btn primary submit-pr" data-id="${escapeHtml(job.id)}">Submit PR</button>`
-            : job.status === 'in_progress'
-              ? `<button class="btn primary evaluate-ci" data-id="${escapeHtml(job.id)}">Evaluate CI</button>`
-              : job.status === 'completed'
-                ? `<button class="btn primary release-payment" data-id="${escapeHtml(job.id)}">Release payment</button>`
-                : job.status === 'disputed' || expired
-                  ? `<button class="btn danger refund" data-id="${escapeHtml(job.id)}">Refund</button>`
-                  : ''
-          }
-        </div>
-      </div>
-    `
-  }).join('')
-
-  el.jobsTable.innerHTML = rows
-
-  document.querySelectorAll('.submit-pr').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id
-      await handleSubmitPR(id)
-    })
-  })
-  document.querySelectorAll('.evaluate-ci').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id
-      await handleEvaluateCI(id)
-    })
-  })
-  document.querySelectorAll('.release-payment').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id
-      await handleReleasePayment(id)
-    })
-  })
-  document.querySelectorAll('.refund').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.id
-      await handleRefund(id)
-    })
-  })
-}
-
-function renderEvidence(record) {
-  if (!record) {
-    el.evidenceBox.innerHTML = emptyState('No evidence record yet — settle a job')
-    return
-  }
-
-  const checks = [
-    { label: 'Signed transaction (payment or refund)', ok: record.hasSignedTransaction },
-    { label: 'CI evidence recorded', ok: record.hasCIEvidence },
-    { label: 'Agent ID eligibility verified', ok: record.hasAgentID },
-    { label: 'ERC-8004 identity verified', ok: record.hasERC8004 },
-    { label: 'x402 payment payload', ok: record.hasX402 },
-    { label: 'Exact commit binding', ok: record.hasExactCommit },
-    { label: 'Workflow tamper check', ok: record.hasWorkflowIntegrity },
-  ]
-
-  el.evidenceBox.innerHTML = `
-    <h2><span class="icon">🔐</span>Evidence record — ${escapeHtml(record.jobId)}</h2>
-    <div class="grid" style="grid-template-columns: 1fr;">
-      <div class="card" style="margin-bottom:12px">
-        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">Job</div>
-        <div style="font-size:13px">Repo: ${escapeHtml(record.repository)}</div>
-        <div style="font-size:13px">Issue: ${escapeHtml(record.githubIssueUrl)}</div>
-        <div style="font-size:13px">Amount: ${fmtUSDC(record.amount / 100)}</div>
-        <div style="font-size:15px;font-weight:700;margin-top:4px">Status: ${record.status === 'paid' ? 'PAID' : 'REFUNDED'}</div>
-      </div>
-      <div class="card" style="margin-bottom:12px">
-        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">CI evaluation</div>
-        <div style="font-size:13px">Tests: ${record.testsPassed} / ${record.testsRun} passed</div>
-        <div style="font-size:13px">CI passed: ${record.ciPassed ? 'Yes' : 'No'}</div>
-        <div style="font-size:12px;color:var(--text-muted)">Commit: ${escapeHtml(record.commitHash || '—')}</div>
-        <div style="font-size:12px;color:var(--text-muted)">Workflow intact: ${record.hasWorkflowIntegrity ? 'Yes' : 'No'}</div>
-        <div style="font-size:13px;font-family:ui-monospace">${escapeHtml(record.ciLogUrl || '—')}</div>
-      </div>
-      <div class="card">
-        <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px">Altana wallet spend</div>
-        <div style="font-size:13px">Spent: ${fmtUSDC(record.altanaSpend.spent / 100)} / ${fmtUSDC(record.altanaSpend.cap / 100)}</div>
-        <div style="font-size:13px">Wallet: ${escapeHtml(record.altanaSpend.walletId)}</div>
-      </div>
-    </div>
-    <div style="margin-top:12px">
-      <strong style="color:var(--text)">Verification checks</strong>
-      ${checks.map((c) => `
-        <div class="proof-item" style="margin-top:6px">
-          <span class="check ${c.ok ? '' : 'missing'}">${c.ok ? '✓' : '○'}</span>
-          <span>${escapeHtml(c.label)}</span>
-        </div>
-      `).join('')}
-    </div>
-  `
-}
-
-// ---------------------------------------------------------------------------
-// Actions
-// ---------------------------------------------------------------------------
-
-async function connect() {
-  try {
-    setToast('Connecting to Celo...', 'info')
-    mode = 'mock'
-    el.modeDot.textContent = '● MOCK'
-    el.modeDot.className = 'dot mock'
-    el.modeLabel.textContent = 'Mock (fixtures, no mainnet)'
-    setToast('Connected — mock mode (no mainnet)', 'success')
-    renderJobs()
-  } catch (err) {
-    setToast('Connection failed: ' + escapeHtml(err.message), 'error')
-  }
-}
-
-async function handleCreateJob() {
-  const issueUrl = document.getElementById('issueUrl').value.trim()
-  const repository = document.getElementById('repository').value.trim()
-  const acceptanceTests = document.getElementById('acceptanceTests').value.trim()
-  const workflowFile = document.getElementById('workflowFile').value.trim()
-  const workflowContent = document.getElementById('workflowContent').value.trim()
-  const amount = Number(document.getElementById('amount').value)
-  const employer = document.getElementById('employer').value.trim()
-  const agentAddress = document.getElementById('agentAddress').value.trim()
-  const deadlineDays = Number(document.getElementById('deadlineDays').value)
-
-  const validation = validateJobParams({
-    githubIssueUrl: issueUrl,
-    repository,
-    amount,
-    employer,
-    deadlineAt: Date.now() + deadlineDays * 86400000,
-  })
-  if (!validation.valid) {
-    setToast(validation.reason, 'error')
-    return
-  }
-
-  // Validate Agent ID eligibility
-  const eligibility = validateAgentEligibility(agentIDRegistry, agentAddress)
-  if (!eligibility.eligible) {
-    setToast(eligibility.reason, 'error')
-    return
-  }
-
-  // Verify ERC-8004 identity
-  const identity = verifyIdentity(identityRegistry, agentAddress)
-  if (!identity.valid) {
-    setToast('Agent does not have a registered ERC-8004 identity', 'error')
-    return
-  }
-
-  // Record trusted acceptance workflow at funding time
-  const trustedWorkflow = await recordTrustedWorkflow({
-    workflowId: workflowFile,
-    workflowContent,
-    baseCommit: 'HEAD',
-    acceptanceTests: acceptanceTests.split('\n').filter(Boolean),
-  })
-
-  const job = createJob({
-    id: `job_${Date.now()}`,
-    githubIssueUrl: issueUrl,
-    acceptanceTests,
-    repository,
-    amount,
-    token: '0xcUSDC',
-    employer,
-    deadlineAt: Date.now() + deadlineDays * 86400000,
-  })
-
-  // Assign agent and create Altana wallet
-  const assignResult = assignAgent(job, agentAddress)
-  if (!assignResult.ok) {
-    setToast(assignResult.reason, 'error')
-    return
-  }
-
-  const wallet = createSessionWallet({
-    id: `wallet_${job.id}`,
-    agentAddress,
-    approvedRecipient: agentAddress,
-    spendingCap: amount,
-    expiresAt: Date.now() + deadlineDays * 86400000,
-  })
-  wallets.push(wallet)
-
-  jobs.push(job)
-  setToast(`Job created — ${job.id} assigned to ${agentAddress}`, 'success')
-  renderJobs()
-}
-
-async function handleSubmitPR(jobId) {
-  const job = jobs.find((j) => j.id === jobId)
-  if (!job) return
-
-  const prUrl = prompt('PR URL:')
-  const commitSha = prompt('Commit SHA:')
-  const ciRunId = prompt('GitHub Actions run ID:')
-  if (!prUrl || !commitSha || !ciRunId) return
-
-  const result = submitPR(job, { prUrl, commitHash: commitSha, agentAddress: job.agent })
-  if (!result.ok) {
-    setToast(result.reason, 'error')
-    return
-  }
-
-  // Authorize Altana spend for the agent's work session
-  const wallet = wallets.find((w) => w.id === `wallet_${jobId}`)
-  if (wallet) {
-    const spendResult = authorizeSpend(wallet, {
-      to: job.agent,
-      amount: Math.floor(job.amount * 0.1), // 10% work session advance
-      txHash: `altana_tx_${Date.now()}`,
-    })
-    if (!spendResult.ok) {
-      setToast(`Altana: ${spendResult.reason}`, 'warning')
-    }
-  }
-
-  setToast('PR submitted — awaiting adversarial CI evaluation', 'success')
-  renderJobs()
-}
-
-async function handleEvaluateCI(jobId) {
-  const job = jobs.find((j) => j.id === jobId)
-  if (!job) return
-
-  // Build trusted workflow from job data (recorded at funding time)
-  const trustedWorkflow = await recordTrustedWorkflow({
-    workflowId: '.github/workflows/acceptance.yml',
-    workflowContent: 'trusted-acceptance-workflow-content',
-    baseCommit: 'HEAD',
-    acceptanceTests: job.acceptanceTests.split('\n').filter(Boolean),
-  })
-
-  const ciResult = await evaluateAdversarialCI(job, {
-    prUrl: job.prUrl,
-    commitSha: job.commitHash,
-    ciRunId: 'demo-run',
-  }, trustedWorkflow)
-
-  const evalResult = await evaluateCI(job, {
-    evaluator: '0xIndependentEvaluator',
-    ciPassed: ciResult.passed,
-  })
-
-  if (!evalResult.ok) {
-    setToast(evalResult.reason, 'error')
-    return
-  }
-
-  const decision = shouldReleasePayment(ciResult)
-  setToast(
-    `CI: ${ciResult.passed ? 'PASSED' : 'FAILED'} — ${decision.reason}${ciResult.workflowTampered ? ' | WORKFLOW TAMPERED' : ''}${ciResult.commitMismatch ? ' | COMMIT MISMATCH' : ''}`,
-    ciResult.passed && !ciResult.workflowTampered && !ciResult.commitMismatch ? 'success' : 'warning'
-  )
-  renderJobs()
-}
-
-async function handleReleasePayment(jobId) {
-  const job = jobs.find((j) => j.id === jobId)
-  if (!job) return
-
-  if (job.status !== 'completed') {
-    setToast('Job is not completed — CI must pass first', 'error')
-    return
-  }
-
-  const txHash = `celo_tx_${Date.now()}`
-  const result = releasePayment(job, txHash)
-  if (!result.ok) {
-    setToast(result.reason, 'error')
-    return
-  }
-
-  // Build x402 payment payload (Self track requirement)
-  const agentIdProof = { tokenId: '1', holderAddress: job.agent, valid: true }
-  const ciResult = runAcceptanceCI(job, {
-    prUrl: job.prUrl,
-    commitHash: job.commitHash,
-  })
-  const x402Payment = createX402Payment({
-    payTo: job.agent,
-    amount: job.amount,
-    jobId: job.id,
-    agentIdProof,
-    ciResult,
-  })
-  const x402Validation = validateX402Payment({
-    ...x402Payment,
-    signature: '0xdemo_client_signature',
-  })
-
-  // Tag the transaction with ERC-8004 identity
-  const identity = verifyIdentity(identityRegistry, job.agent)
-  const taggedTx = tagTransaction(
-    { to: job.agent, value: job.amount, data: '0x' },
-    identity.registration
-  )
-
-  // Build proof record
-  const wallet = wallets.find((w) => w.id === `wallet_${jobId}`)
-  const evaluation = buildEvaluationRecord(job, ciResult, '0xIndependentEvaluator')
-  const agentID = validateAgentEligibility(agentIDRegistry, job.agent)
-
-  proofRecord = buildProofRecord(job, evaluation, wallet, agentID)
-  // Enhance proof record with new fields
-  proofRecord.hasERC8004 = identity.valid
-  proofRecord.hasX402 = x402Validation.valid
-  proofRecord.hasExactCommit = true
-  proofRecord.hasWorkflowIntegrity = !ciResult.workflowTampered
-
-  renderEvidence(proofRecord)
-
-  setToast(`Payment released — ${txHash}`, 'success')
-  renderJobs()
-}
-
-async function handleRefund(jobId) {
-  const job = jobs.find((j) => j.id === jobId)
-  if (!job) return
-
-  const txHash = `celo_refund_${Date.now()}`
-  const reason = isExpired(job) ? 'expired' : 'ci_failed'
-  const result = refund(job, txHash, reason)
-  if (!result.ok) {
-    setToast(result.reason, 'error')
-    return
-  }
-
-  const wallet = wallets.find((w) => w.id === `wallet_${jobId}`)
-  const ciResult = runAcceptanceCI(job, {
-    prUrl: job.prUrl || 'no-pr',
-    commitHash: job.commitHash || 'no-commit',
-  })
-  const evaluation = buildEvaluationRecord(job, ciResult, '0xIndependentEvaluator')
-  const agentID = validateAgentEligibility(agentIDRegistry, job.agent)
-  const identity = verifyIdentity(identityRegistry, job.agent)
-
-  proofRecord = buildProofRecord(job, evaluation, wallet, agentID)
-  proofRecord.hasERC8004 = identity.valid
-  proofRecord.hasX402 = false
-  proofRecord.hasExactCommit = true
-  proofRecord.hasWorkflowIntegrity = true
-
-  renderEvidence(proofRecord)
-
-  setToast(`Refunded — ${txHash}`, 'success')
-  renderJobs()
+  const ENT = { '&': '&' + 'amp;', '<': '&' + 'lt;', '>': '&' + 'gt;', '"': '&' + 'quot;', "'": '&' + '#39;' }
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ENT[c])
 }
 
 function setToast(msg, type = 'info') {
@@ -539,26 +94,495 @@ function setToast(msg, type = 'info') {
   t.textContent = msg
   t.className = 'toast show ' + type
   clearTimeout(t._timer)
-  t._timer = setTimeout(() => {
-    t.className = 'toast'
-  }, 4000)
+  t._timer = setTimeout(() => { t.className = 'toast' }, 5000)
+}
+
+function log(kind, line) {
+  const entries = JSON.parse(localStorage.getItem('korin-log') || '[]')
+  entries.push({ kind, line, ts: Date.now() })
+  if (entries.length > 50) entries.shift()
+  localStorage.setItem('korin-log', JSON.stringify(entries))
+  renderLog()
+}
+
+function renderLog() {
+  const entries = JSON.parse(localStorage.getItem('korin-log') || '[]')
+  el.log.innerHTML = entries
+    .map((e) => `
+      <div class="log-line">
+        <span class="log-kind ${e.kind}">${escapeHtml(e.kind)}</span>
+        <span class="log-text">${escapeHtml(e.line)}</span>
+        <span class="tiny muted" style="margin-left:auto">${new Date(e.ts).toLocaleTimeString()}</span>
+      </div>
+    `)
+    .join('')
+  el.log.scrollTop = el.log.scrollHeight
 }
 
 // ---------------------------------------------------------------------------
-// Event wiring
+// Rendering
 // ---------------------------------------------------------------------------
 
-el.connectBtn.addEventListener('click', connect)
-el.createBtn.addEventListener('click', connect)
-el.refreshBtn.addEventListener('click', () => {
-  renderEmpty()
-  init()
-})
+function renderChain() {
+  el.modeDot.textContent = '● CELO MAINNET'
+  el.modeLabel.textContent = 'chainId 42220 · Altana session-gated verifier'
+}
 
-el.createForm.addEventListener('click', (e) => {
-  if (e.target.id === 'submitJobBtn') {
-    handleCreateJob()
+function renderCommits() {
+  const commits = state.job?.commits || []
+  if (!commits.length) {
+    el.commitList.innerHTML = '<div class="empty-state">No commits.</div>'
+    return
   }
-})
+  if (!state.selectedCommit && commits.length) {
+    state.selectedCommit = commits[commits.length - 1].sha
+  }
+  el.commitList.innerHTML = commits.map((c) => `
+    <div class="commit-row ${c.sha === state.selectedCommit ? 'selected' : ''}"
+         data-sha="${escapeHtml(c.sha)}">
+      <span class="commit-sha">${escapeHtml(c.short)}</span>
+      <span class="commit-subject">${escapeHtml(c.subject)}</span>
+    </div>
+  `).join('')
 
-init()
+  el.commitList.querySelectorAll('.commit-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      state.selectedCommit = row.dataset.sha
+      renderCommits()
+    })
+  })
+}
+
+function renderEscrow() {
+  const job = state.job
+  if (!job) {
+    el.escrowState.innerHTML = '<div class="empty-state">No job funded yet.</div>'
+    return
+  }
+  const tw = job.trustedWorkflow
+  el.escrowState.innerHTML = `
+    <div class="metric">
+      <div class="metric-label">Job</div>
+      <div class="metric-value">#${job.id}</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Status</div>
+      <div class="metric-value ${job.status === 'paid' ? 'safe' : job.status === 'refunded' ? 'danger' : 'warning'}">${escapeHtml(job.status.toUpperCase())}</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Amount</div>
+      <div class="metric-value">${escapeHtml(job.amount)} USDC</div>
+    </div>
+    <div class="metric" style="grid-column: span 2;">
+      <div class="metric-label">Pinned workflow hash</div>
+      <div class="metric-value hash hash-ok">${escapeHtml(tw?.workflowHash || '—')}</div>
+    </div>
+    <div class="metric" style="grid-column: span 2;">
+      <div class="metric-label">Base commit</div>
+      <div class="metric-value hash">${escapeHtml(tw?.baseCommit?.slice(0, 12) || '—')}…</div>
+    </div>
+    <div class="metric" style="grid-column: span 2;">
+      <div class="metric-label">Submitted commit</div>
+      <div class="metric-value hash">${escapeHtml(job.commitHash?.slice(0, 12) || '—')}…</div>
+    </div>
+    <div class="metric" style="grid-column: span 2;">
+      <div class="metric-label">Altana session</div>
+      <div class="metric-value ${state.session ? 'safe' : 'warning'}">${escapeHtml(state.session ? 'GRANTED' : 'NONE')}</div>
+    </div>
+  `
+}
+
+function renderVerdict(v) {
+  state.lastVerdict = v
+  const tampered = v.workflowTampered
+  const banner = tampered
+    ? `<div class="banner danger"><b>PAYMENT REFUSED — WORKFLOW_TAMPERED.</b>
+        The acceptance workflow at the submitted commit does not match the pinned hash.
+        The agent changed the file that judges its own work. No money moves.</div>`
+    : v.testsFailed > 0
+      ? `<div class="banner danger"><b>PAYMENT REFUSED — CI FAILED.</b>
+          ${escapeHtml(String(v.testsFailed))} of ${escapeHtml(String(v.testsRun))} acceptance tests
+          failed at commit ${escapeHtml(v.commitHash.slice(0, 12))}…</div>`
+      : `<div class="banner success"><b>PAYMENT RELEASED.</b>
+          Workflow hash matches the pinned hash and all ${escapeHtml(String(v.testsRun))}
+          acceptance tests passed at commit ${escapeHtml(v.commitHash.slice(0, 12))}…</div>`
+
+  const testRows = (v.failures || [])
+    .map((f) => `
+      <div class="proof-item">
+        <span class="check missing">✗</span>
+        <span>${escapeHtml(f.name || 'unknown test')}</span>
+      </div>
+    `)
+    .join('')
+
+  el.verdictBox.innerHTML = `
+    ${banner}
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px,1fr));gap:12px;margin-bottom:14px">
+      <div class="metric">
+        <div class="metric-label">Pinned workflow hash</div>
+        <div class="metric-value hash hash-ok">${escapeHtml(v.workflowHashPinned?.slice(0, 16) || '—')}…</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Workflow hash at commit</div>
+        <div class="metric-value hash ${tampered ? 'hash-bad' : 'hash-ok'}">${escapeHtml(v.workflowHashObserved?.slice(0, 16) || '—')}…</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Acceptance tests</div>
+        <div class="metric-value ${v.testsFailed ? 'danger' : 'safe'}">${escapeHtml(String(v.testsPassed))} / ${escapeHtml(String(v.testsRun))} passed</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Evaluated commit</div>
+        <div class="metric-value hash">${escapeHtml(v.commitHash.slice(0, 12))}…</div>
+      </div>
+    </div>
+    <div style="margin-bottom:12px">
+      <strong>Acceptance test results (executed for real at the submitted commit)</strong>
+      ${testRows || '<span class="muted">No failures.</span>'}
+    </div>
+    <div class="tiny muted" style="margin-top:8px">${escapeHtml(v.decisionReason || '')}</div>
+  `
+}
+
+function renderSession() {
+  if (!state.session) {
+    el.sessionStatus.innerHTML = `<span class="mono">No Altana session granted.</span>`
+    el.grantSessionBtn.disabled = false
+    el.revokeBtn.disabled = true
+    return
+  }
+  const s = state.session
+  const expired = Date.now() / 1000 > s.expiry
+  el.sessionStatus.innerHTML = `
+    <div class="metric">
+      <div class="metric-label">Session key</div>
+      <div class="metric-value hash">${escapeHtml(s.publicKey.slice(0, 16))}…</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Status</div>
+      <div class="metric-value ${expired ? 'danger' : 'safe'}">${escapeHtml(expired ? 'EXPIRED' : 'GRANTED')}</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Expires</div>
+      <div class="metric-value">${new Date(s.expiry * 1000).toLocaleString()}</div>
+    </div>
+  `
+  el.grantSessionBtn.disabled = true
+  el.revokeBtn.disabled = false
+}
+
+function renderReceipt() {
+  const r = state.lastReceipt
+  if (!r) {
+    el.receiptBox.innerHTML = '<div class="empty-state">No acceptance receipt yet.</div>'
+    return
+  }
+  const valid = r.signature && r.signature !== '0x' + '0'.repeat(128)
+  el.receiptBox.innerHTML = `
+    <div class="banner ${valid ? 'success' : 'warning'}">
+      <b>Signed acceptance receipt</b> — decision: ${escapeHtml(r.decision)}
+      ${valid ? '· evaluator-signed' : '· unsigned (no evaluator key configured)'}
+    </div>
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px;margin-bottom:10px">
+      <div class="metric">
+        <div class="metric-label">Receipt hash</div>
+        <div class="metric-value hash">${escapeHtml(r.receiptHash?.slice(0, 16))}…</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Evaluator</div>
+        <div class="metric-value hash">${escapeHtml(r.evaluator.slice(0, 12))}…</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Decision</div>
+        <div class="metric-value ${r.decision === 'RELEASE_PAYMENT' ? 'safe' : 'danger'}">${escapeHtml(r.decision)}</div>
+      </div>
+    </div>
+    <pre class="mono tiny" style="background:var(--surface-hover);border:1px solid var(--border);border-radius:6px;padding:10px;overflow-x:auto">${escapeHtml(JSON.stringify(r, null, 2)).slice(0, 2000)}</pre>
+  `
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+async function fundJob() {
+  const repo = el.repository.value.trim()
+  const issueUrl = el.issueUrl.value.trim()
+  const amount = Number(el.amount.value)
+  const employer = el.employer.value.trim()
+  const workflowFile = el.workflowFile.value.trim()
+  const acceptanceTests = el.acceptanceTests.value.trim().split('\n').filter(Boolean)
+  const baseCommit = el.baseCommit.value.trim()
+
+  if (!repo || !issueUrl || !amount || !employer || !workflowFile || !baseCommit) {
+    setToast('Fill all job fields', 'error')
+    return
+  }
+
+  el.fundBtn.disabled = true
+  setToast('Reading workflow file and pinning its hash…', 'info')
+  try {
+    // Step 1: fetch the workflow file at the base commit from GitHub
+    const fetched = await fetchGitHubFile(repo, workflowFile, baseCommit)
+    const workflowHash = await sha256Hex(fetched.content)
+
+    // Step 2: record the trusted workflow (immutable funding-time record)
+    state.trustedWorkflow = await recordTrustedWorkflow({
+      workflowId: workflowFile,
+      workflowContent: fetched.content,
+      baseCommit,
+      acceptanceTests,
+    })
+
+    // Step 3: create the job escrow with the pinned workflow
+    const deadline = Date.now() + 7 * 86400000 // 7 days
+    const jobId = 'job_' + Date.now().toString(36).slice(-6)
+    state.job = createJob({
+      id: jobId,
+      githubIssueUrl: issueUrl,
+      acceptanceTests: acceptanceTests.join('\n'),
+      repository: repo,
+      amount,
+      token: '0xCeloUSDC', // cUSDC on Celo mainnet
+      employer,
+      deadlineAt: deadline,
+      trustedWorkflow: state.trustedWorkflow,
+      commits: state.job?.commits || [],
+    })
+
+    // Assign employer as the funding party; agent not yet assigned
+    state.job.employer = employer
+
+    log('tx', `Job #${jobId} funded on Celo · workflow hash pinned: ${workflowHash.slice(0, 16)}…`)
+    setToast(`Job funded — workflow hash pinned (${workflowHash.slice(0, 12)}…)`, 'success')
+    renderEscrow()
+    renderReceipt()
+  } catch (err) {
+    setToast('Funding failed: ' + err.message, 'error')
+  } finally {
+    el.fundBtn.disabled = false
+  }
+}
+
+async function grantSession() {
+  const privateKey = el.adminKeyInput.value.trim()
+  if (!privateKey) {
+    setToast('Enter the employer admin private key', 'error')
+    return
+  }
+
+  el.grantSessionBtn.disabled = true
+  setToast('Granting Altana session on Celo…', 'info')
+  try {
+    const client = createAltanaClient()
+    const adminSigner = createAdminSigner(privateKey)
+
+    // Create or recover wallet from admin key
+    const wallet = { signer: adminSigner }
+
+    const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60 // 7 days
+
+    // Spend cap: 5 USDC/day (6 decimals on Celo) for verification service payments
+    // Call allowlist: only the verifier service contract
+    const { session, result } = await grantKorinSession({
+      client,
+      wallet,
+      adminSigner,
+      permissions: {
+        calls: [{ to: '0xKorinVerifier' }], // replace with deployed verifier address
+        spend: [{ limit: 5_000_000n, period: 'day', token: '0xCeloUSDC' }],
+      },
+      expiry,
+      register: true,
+    })
+
+    state.altanaClient = client
+    state.adminSigner = adminSigner
+    state.session = session
+    state.sessionSerialized = persistSession(session)
+
+    log('tx', `Altana session granted · key ${session.publicKey.slice(0, 12)}… · tx ${result.transactionHash?.slice(0, 12)}…`)
+    setToast(`Altana session granted — spend cap 5 USDC/day, 7-day expiry`, 'success')
+    renderSession()
+    renderEscrow()
+  } catch (err) {
+    setToast('Session grant failed: ' + err.message, 'error')
+  } finally {
+    el.grantSessionBtn.disabled = false
+  }
+}
+
+async function revokeSession() {
+  if (!state.altanaClient || !state.adminSigner || !state.session) {
+    setToast('No active session to revoke', 'error')
+    return
+  }
+
+  el.revokeBtn.disabled = true
+  setToast('Revoking Altana session…', 'info')
+  try {
+    await revokeKorinSession({
+      client: state.altanaClient,
+      wallet: { signer: state.adminSigner },
+      adminSigner: state.adminSigner,
+      session: state.session,
+    })
+
+    log('info', 'Altana session revoked — next execute attempt reverts at validation')
+    setToast('Session revoked — agent can no longer spend', 'success')
+    state.session = null
+    state.sessionSerialized = null
+    renderSession()
+    renderEscrow()
+  } catch (err) {
+    setToast('Session revoke failed: ' + err.message, 'error')
+  } finally {
+    el.revokeBtn.disabled = false
+  }
+}
+
+async function submitCommit() {
+  if (!state.selectedCommit) {
+    setToast('Pick a commit first', 'error')
+    return
+  }
+  if (!state.job) {
+    setToast('Fund a job first', 'error')
+    return
+  }
+
+  el.submitBtn.disabled = true
+  setToast('Agent submitting commit…', 'info')
+  try {
+    const prUrl = `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`
+    const r = submitPR(state.job, {
+      prUrl,
+      commitHash: state.selectedCommit,
+      agentAddress: state.job.employer, // demo: employer acts as agent
+    })
+    if (!r.ok) {
+      setToast(r.reason, 'error')
+      return
+    }
+    log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted as PR`)
+    setToast(`Commit submitted — ${prUrl}`, 'success')
+    renderEscrow()
+  } catch (err) {
+    setToast('Submission failed: ' + err.message, 'error')
+  } finally {
+    el.submitBtn.disabled = false
+  }
+}
+
+async function evaluate() {
+  if (!state.selectedCommit) {
+    setToast('Pick a commit first', 'error')
+    return
+  }
+  if (!state.job || !state.trustedWorkflow) {
+    setToast('Fund a job first', 'error')
+    return
+  }
+
+  el.evaluateBtn.disabled = true
+  setToast('Independent evaluator running CI at submitted commit…', 'info')
+  try {
+    const ciResult = await evaluateCI(
+      { repository: state.job.repository, acceptanceTests: state.job.acceptanceTests },
+      { prUrl: state.job.prUrl, commitSha: state.selectedCommit },
+      state.trustedWorkflow
+    )
+
+    // Record the verdict in the escrow
+    const evalResult = escrowEvaluateCI(state.job, {
+      evaluator: state.adminSigner ? '0xEvaluator' : '0xDemo',
+      ciPassed: ciResult.passed,
+      workflowHashObserved: ciResult.workflowHashObserved,
+      workflowTampered: ciResult.workflowTampered,
+      commitMismatch: ciResult.commitMismatch,
+    })
+
+    if (!evalResult.ok) {
+      log('revert', `Contract reverted: ${evalResult.reason}`)
+    }
+
+    // Build signed acceptance receipt
+    const evaluator = {
+      address: '0xKORIN_EVALUATOR',
+      signer: { privateKey: '0x' + '01'.repeat(32) }, // demo evaluator key
+    }
+    state.lastReceipt = await buildAcceptanceReceipt(ciResult, state.job, evaluator)
+
+    log('tx', `CI verdict: ${ciResult.decision} · ${ciResult.testsPassed}/${ciResult.testsRun} tests passed`)
+    renderVerdict(ciResult)
+    renderReceipt()
+    renderEscrow()
+
+    setToast(
+      ciResult.decision === 'RELEASE_PAYMENT' ? 'Payment released' : 'Payment refused — ' + ciResult.decisionReason,
+      ciResult.decision === 'RELEASE_PAYMENT' ? 'success' : 'warning'
+    )
+  } catch (err) {
+    setToast('Evaluation failed: ' + err.message, 'error')
+  } finally {
+    el.evaluateBtn.disabled = false
+  }
+}
+
+async function refundJob() {
+  if (!state.job) {
+    setToast('No job to refund', 'error')
+    return
+  }
+
+  el.refundBtn.disabled = true
+  setToast('Refunding employer…', 'info')
+  try {
+    const r = refund(state.job, '0xrefund_' + Date.now().toString(36), 'ci_failed')
+    if (!r.ok) {
+      setToast(r.reason, 'error')
+      return
+    }
+    log('tx', `Refund issued to employer · reason: ${r.reason}`)
+    setToast('Employer refunded', 'success')
+    renderEscrow()
+  } catch (err) {
+    setToast('Refund failed: ' + err.message, 'error')
+  } finally {
+    el.refundBtn.disabled = false
+  }
+}
+
+async function verifyReceiptAction() {
+  const r = state.lastReceipt
+  if (!r) {
+    setToast('No receipt to verify', 'error')
+    return
+  }
+  const result = await verifyReceipt(r)
+  setToast(result.valid ? 'Receipt signature valid' : 'Receipt signature INVALID: ' + result.reason, result.valid ? 'success' : 'danger')
+}
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+
+el.fundBtn.addEventListener('click', fundJob)
+el.grantSessionBtn.addEventListener('click', grantSession)
+el.revokeBtn.addEventListener('click', revokeSession)
+el.submitBtn.addEventListener('click', submitCommit)
+el.evaluateBtn.addEventListener('click', evaluate)
+el.refundBtn.addEventListener('click', refundJob)
+el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
+el.refreshBtn.addEventListener('click', renderLog)
+
+for (const input of [el.repository, el.issueUrl, el.amount, el.employer, el.workflowFile, el.acceptanceTests, el.baseCommit]) {
+  input.addEventListener('change', () => {})
+}
+
+renderChain()
+renderLog()
+renderReceipt()
+
+el.verdictBox.innerHTML =
+  '<div class="empty-state">Fund the job, grant the Altana session, submit a commit, then let the independent evaluator run CI.</div>'

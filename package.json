@@ -12,5 +12,11 @@
   "devDependencies": {
     "vite": "^7.3.8"
   },
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@altananetwork/sdk": "^1.2.0",
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.30.0",
+    "viem": "^2.58.10"
+  }
 }

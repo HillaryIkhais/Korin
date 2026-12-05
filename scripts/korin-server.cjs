@@ -1,0 +1,612 @@
+#!/usr/bin/env node
+/**
+ * korin-server.cjs — KORIN's local stack for the demo and the video.
+ *
+ * Three real things live here:
+ *
+ *  1. A REAL CI runner. It checks out a specific commit of the fixture
+ *     repository into a throwaway git worktree and executes the repository's
+ *     own acceptance tests with `node --test`. The pass/fail counts are
+ *     whatever the tests actually produced.
+ *
+ *  2. A REAL hash. The acceptance workflow file is read out of that same
+ *     commit and hashed with SHA-256. That hash is what the escrow contract
+ *     compares against the hash the employer pinned at funding time.
+ *
+ *  3. A REAL escrow. KorinEscrow.sol is deployed to a local Hardhat chain.
+ *     Funding, submission and release are signed transactions with real
+ *     hashes and real revert reasons.
+ *
+ * The browser holds no keys and simulates nothing.
+ */
+
+const { spawn, execFileSync } = require('node:child_process')
+const http = require('node:http')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const crypto = require('node:crypto')
+
+const ROOT = path.resolve(__dirname, '..')
+const REPO = path.join(ROOT, 'demo', 'repo')
+const RPC_URL = 'http://127.0.0.1:8546'
+const PORT = Number(process.env.DEMO_PORT || 5181)
+const UI_FILE = path.join(ROOT, 'index.html')
+
+const ACCOUNTS = {
+  employer: { index: 0, label: 'Employer (maintainer)' },
+  agent: { index: 1, label: 'Coding agent' },
+  evaluator: { index: 2, label: 'Independent CI evaluator' },
+}
+
+const JOB_AMOUNT = 100000000n // 0.1 native unit on the local chain
+
+const state = {
+  node: null,
+  provider: null,
+  signers: {},
+  addresses: {},
+  escrow: null,
+  jobId: 0,
+  pinned: null, // { workflowHash, baseCommit, workflowId }
+  log: [],
+  chainInfo: null,
+}
+
+function log(line, kind = 'info') {
+  const entry = { at: new Date().toISOString(), kind, line }
+  state.log.push(entry)
+  console.log(`[korin-demo] ${line}`)
+  return entry
+}
+
+// ---------------------------------------------------------------------------
+// Git helpers — the repository is real, so these are real git operations
+// ---------------------------------------------------------------------------
+
+function git(args, cwd = REPO) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+/**
+ * Read a file out of a commit WITHOUT trimming. The exact bytes matter:
+ * the pinned hash and the observed hash must be computed over the same
+ * byte string, including the trailing newline.
+ */
+function gitRaw(args, cwd = REPO) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' })
+}
+
+function listCommits() {
+  const raw = git([
+    'log',
+    '--reverse',
+    '--format=%H%x1f%s%x1f%aI%x1f',
+  ])
+  return raw
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, subject, date] = line.split('\x1f')
+      return { sha, subject, date, short: sha.slice(0, 12) }
+    })
+}
+
+function readFileAtCommit(commit, filePath) {
+  return gitRaw(['show', `${commit}:${filePath}`])
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/**
+ * A git commit id is 20 bytes (SHA-1). Solidity wants a 32-byte word, so
+ * the commit id is left-padded with zero bytes. This is a lossless,
+ * reversible encoding — the 40 hex characters are preserved exactly.
+ */
+function shaToBytes32(sha) {
+  const hex = String(sha).replace(/^0x/, '').toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(hex)) {
+    throw new Error(`not a git sha: ${sha}`)
+  }
+  return '0x' + hex.padStart(64, '0')
+}
+
+/** Recover the 40-hex git sha from the 32-byte word the contract stores. */
+function bytes32ToSha(hex) {
+  const clean = String(hex).replace(/^0x/, '').toLowerCase()
+  return clean.replace(/^0+/, '').padStart(40, '0')
+}
+
+/** A bare 64-hex digest -> the 0x-prefixed bytes32 word ethers wants. */
+function toBytes32(hex) {
+  const clean = String(hex).replace(/^0x/, '').toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`not a sha-256 digest: ${hex}`)
+  }
+  return '0x' + clean
+}
+
+/**
+ * Run the repository's real acceptance tests at a specific commit.
+ * Uses a throwaway git worktree so the working copy is never touched.
+ */
+function runTestsAtCommit(commit) {
+  const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'korin-ci-'))
+  let stdout = ''
+  let stderr = ''
+  let passed = 0
+  let failed = 0
+  const tests = []
+
+  try {
+    git(['worktree', 'add', '--detach', '-q', worktree, commit])
+    try {
+      const result = require('node:child_process').spawnSync(
+        'node',
+        ['--test', '--test-reporter=tap', 'tests/*.test.js'],
+        { cwd: worktree, encoding: 'utf8', shell: true }
+      )
+      stdout = result.stdout || ''
+      stderr = result.stderr || ''
+    } catch (err) {
+      stderr = String(err.message)
+    }
+
+    // Parse the TAP output for real per-test results.
+    for (const line of stdout.split('\n')) {
+      const ok = line.match(/^ok\s+\d+\s+-\s+(.+)$/)
+      const notOk = line.match(/^not ok\s+\d+\s+-\s+(.+)$/)
+      if (ok) {
+        passed++
+        tests.push({ name: ok[1].trim(), passed: true })
+      } else if (notOk) {
+        failed++
+        tests.push({ name: notOk[1].trim(), passed: false })
+      }
+    }
+  } finally {
+    try {
+      git(['worktree', 'remove', '--force', worktree])
+    } catch {
+      try { fs.rmSync(worktree, { recursive: true, force: true }) } catch {}
+    }
+    try { fs.rmSync(path.join(worktree, '.git'), { force: true }) } catch {}
+  }
+
+  return {
+    tests,
+    testsRun: passed + failed,
+    testsPassed: passed,
+    testsFailed: failed,
+    log: stdout.split('\n').slice(0, 60).join('\n'),
+    stderr: stderr.split('\n').slice(0, 20).join('\n'),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Local chain
+// ---------------------------------------------------------------------------
+
+function startNode() {
+  return new Promise((resolve, reject) => {
+    log('starting local Hardhat node on 127.0.0.1:8546 …')
+    const child = spawn(
+      'npx',
+      ['hardhat', 'node', '--hostname', '127.0.0.1', '--port', '8546'],
+      { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] }
+    )
+    let settled = false
+    const onData = (buf) => {
+      if (!settled && /Started HTTP and WebSocket JSON-RPC server/.test(buf.toString())) {
+        settled = true
+        log('local node is up')
+        resolve(child)
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('exit', (code) => {
+      if (!settled) {
+        settled = true
+        reject(new Error(`hardhat node exited early with code ${code}`))
+      }
+    })
+    setTimeout(() => {
+      if (!settled) {
+        settled = true
+        log('node start timed out — verifying by RPC')
+        resolve(child)
+      }
+    }, 20000)
+  })
+}
+
+async function connectProvider() {
+  // NOTE: we deliberately use the plain JSON-RPC provider (not hardhat-ethers'
+  // `ethers.getSigners()`), because hardhat-ethers binds to the IN-PROCESS
+  // hardhat network. That would put the contracts on a different chain from
+  // the one the RPC endpoint exposes. Everything — deployment, funding,
+  // settlement and every block number shown in the UI — happens on the
+  // single chain at RPC_URL.
+  const { ethers } = require('ethers')
+  const provider = new ethers.JsonRpcProvider(RPC_URL)
+  const network = await provider.getNetwork()
+  state.chainInfo = {
+    chainId: Number(network.chainId),
+    name: 'Hardhat local chain',
+    rpcUrl: RPC_URL,
+  }
+  return provider
+}
+
+/** Read a compiled artifact straight off disk so the factory binds to RPC_URL. */
+function loadArtifact(contractName) {
+  const file = path.join(
+    ROOT,
+    'artifacts',
+    'contracts',
+    `${contractName}.sol`,
+    `${contractName}.json`
+  )
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+
+async function deployEscrow() {
+  const { ethers } = require('ethers')
+  // Hardhat Network unlocks its default accounts, so the JSON-RPC signer
+  // can send transactions directly.
+  for (const [key, cfg] of Object.entries(ACCOUNTS)) {
+    state.signers[key] = await state.provider.getSigner(cfg.index)
+    state.addresses[key] = await state.signers[key].getAddress()
+  }
+
+  const artifact = loadArtifact('KorinEscrow')
+  const factory = new ethers.ContractFactory(
+    artifact.abi,
+    artifact.bytecode,
+    state.signers.employer
+  )
+  state.escrow = await factory.deploy()
+  await state.escrow.waitForDeployment()
+
+  const evaluator = state.addresses.evaluator
+  await (await state.escrow.connect(state.signers.employer).registerEvaluator(evaluator)).wait()
+  log(`KorinEscrow deployed at ${await state.escrow.getAddress()}`)
+  log(`independent CI evaluator registered: ${evaluator}`)
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+const ACTIONS = {
+  /**
+   * Fund the job. The employer pins the acceptance workflow hash of the
+   * BASE commit. That hash goes onchain; the agent can never change it.
+   */
+  async fundJob() {
+    const { ethers } = require('ethers')
+    const commits = listCommits()
+    const base = commits[0]
+    const workflowPath = '.github/workflows/acceptance.yml'
+    const workflowContent = readFileAtCommit(base.sha, workflowPath)
+    const workflowHash = sha256(workflowContent)
+
+    const tx = await state.escrow.connect(state.signers.employer).fundJob(
+      state.addresses.agent,
+      state.addresses.evaluator,
+      JOB_AMOUNT,
+      toBytes32(workflowHash),
+      shaToBytes32(base.sha),
+      0,
+      { value: JOB_AMOUNT }
+    )
+    const receipt = await tx.wait()
+    state.jobId = Number(await state.escrow.nextJobId()) - 1
+    state.pinned = { workflowHash, baseCommit: base.sha, workflowId: workflowPath, baseSubject: base.subject }
+
+    log(
+      `funded job #${state.jobId} — pinned workflow ${workflowHash.slice(0, 16)}… @ ${base.sha.slice(0, 12)}`,
+      'tx'
+    )
+    return {
+      txHash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      jobId: state.jobId,
+      workflowHash,
+      baseCommit: base.sha,
+      workflowId: workflowPath,
+    }
+  },
+
+  /** The agent submits a commit. */
+  async submitCommit({ commitSha, prUrl }) {
+    const { ethers } = require('ethers')
+    const tx = await state.escrow.connect(state.signers.agent).submitCommit(
+      state.jobId,
+      shaToBytes32(commitSha),
+      prUrl || `https://github.com/HillaryIkhais/CRUX/pull/${state.jobId}`
+    )
+    const receipt = await tx.wait()
+    log(`agent submitted commit ${commitSha.slice(0, 12)}…`, 'tx')
+    return { txHash: receipt.hash, blockNumber: receipt.blockNumber, commitSha }
+  },
+
+  /**
+   * The independent evaluator runs the real CI and reports the verdict.
+   * The escrow decides whether money moves.
+   */
+  async evaluate({ commitSha }) {
+    const { ethers } = require('ethers')
+    const commits = listCommits()
+    const commit = commits.find((c) => c.sha === commitSha) || commits[commits.length - 1]
+
+    const workflowPath = '.github/workflows/acceptance.yml'
+    const workflowContentAtCommit = readFileAtCommit(commit.sha, workflowPath)
+    const workflowHashObserved = sha256(workflowContentAtCommit)
+
+    log(`evaluator running real acceptance tests at ${commit.sha.slice(0, 12)}…`, 'info')
+    const ci = runTestsAtCommit(commit.sha)
+    log(
+      `CI finished: ${ci.testsPassed}/${ci.testsRun} acceptance tests passed — workflow hash ${workflowHashObserved.slice(0, 16)}…`,
+      'info'
+    )
+
+    let settlement = null
+    const contract = state.escrow.connect(state.signers.evaluator)
+    const args = [
+      state.jobId,
+      toBytes32(workflowHashObserved),
+      BigInt(ci.testsPassed),
+      BigInt(ci.testsRun),
+    ]
+
+    // 1. Simulate first so we can surface the exact Solidity reason.
+    let simulatedReason = null
+    try {
+      await contract.recordVerdictAndSettle.staticCall(...args)
+    } catch (err) {
+      simulatedReason = extractRevertReason(err)
+    }
+
+    if (simulatedReason) {
+      // 2. The refusal must be enforced ONCHAIN, not merely reported by our
+      //    UI. So we still send the transaction and let the chain reject it.
+      let mined = false
+      try {
+        const tx = await contract.recordVerdictAndSettle(...args, { gasLimit: 500000n })
+        await tx.wait()
+        mined = true
+      } catch {
+        // Expected: the transaction reverted on the chain.
+      }
+      settlement = {
+        ok: false,
+        error: simulatedReason,
+        onchainReverted: !mined,
+      }
+      log(`PAYMENT REFUSED — ${simulatedReason}`, 'revert')
+    } else {
+      const tx = await contract.recordVerdictAndSettle(...args)
+      const receipt = await tx.wait()
+      settlement = { ok: true, txHash: receipt.hash, blockNumber: receipt.blockNumber }
+      log(`PAYMENT RELEASED — tx ${receipt.hash}`, 'tx')
+    }
+
+    return {
+      commitSha: commit.sha,
+      commitSubject: commit.subject,
+      workflowHashObserved,
+      pinnedWorkflowHash: state.pinned ? state.pinned.workflowHash : null,
+      workflowTampered:
+        state.pinned ? workflowHashObserved !== state.pinned.workflowHash : null,
+      tests: ci.tests,
+      testsRun: ci.testsRun,
+      testsPassed: ci.testsPassed,
+      testsFailed: ci.testsFailed,
+      ciLog: ci.log,
+      settlement,
+    }
+  },
+
+  /** Employer refunds a job that did not pass. */
+  async refund() {
+    const { ethers } = require('ethers')
+    const tx = await state.escrow
+      .connect(state.signers.employer)
+      .refund(state.jobId, 'acceptance CI did not pass')
+    const receipt = await tx.wait()
+    log(`REFUNDED — tx ${receipt.hash}`, 'tx')
+    return { txHash: receipt.hash, blockNumber: receipt.blockNumber }
+  },
+}
+
+/**
+ * Pull the human-readable reason out of an EVM revert.
+ *
+ * Solidity's `require(cond, "REASON: detail")` produces a standard
+ * Error(string) revert, which ethers decodes into `err.reason`. Custom
+ * errors arrive as their own ABI-encoded payload. This handles both, plus
+ * the raw `data` field some providers return.
+ */
+function extractRevertReason(err) {
+  if (!err) return 'unknown revert'
+
+  // 1. ethers already decoded a standard Error(string) revert.
+  if (typeof err.reason === 'string' && err.reason.length) {
+    return err.reason
+  }
+
+  // 2. A custom error name, e.g. "BadStatus()".
+  const custom = String(err.shortMessage || err.message || '').match(
+    new RegExp("reverted with custom error '([A-Za-z0-9_]+)'")
+  )
+  if (custom) return custom[1]
+
+  // 3. Raw revert data: decode it with the contract ABI.
+  const data =
+    err.data ||
+    err.info?.error?.data ||
+    err.info?.error?.data?.data ||
+    err.error?.data?.data
+  if (typeof data === 'string' && data.startsWith('0x') && data.length >= 10) {
+    try {
+      const { ethers } = require('ethers')
+      const artifact = loadArtifact('KorinEscrow')
+      const iface = new ethers.Interface(artifact.abi)
+      const parsed = iface.parseError(data)
+      if (parsed) {
+        if (parsed.name === 'Error') return String(parsed.args[0])
+        return `${parsed.name}(${parsed.args.map((a) => String(a)).join(', ')})`
+      }
+    } catch {
+      // fall through to the message scrape
+    }
+  }
+
+  // 4. Scrape the provider's human-readable message.
+  const candidates = [
+    err?.info?.error?.message,
+    err?.error?.message,
+    err?.shortMessage,
+    err?.message,
+  ].filter(Boolean)
+  for (const c of candidates) {
+    const withReason = String(c).match(
+      new RegExp("reverted with reason string ['\"]([^'\"]+)['\"]")
+    )
+    if (withReason) return withReason[1]
+    const tagged = String(c).match(new RegExp("([A-Z][A-Z_]+:[^\"'\\n]*)"))
+    if (tagged) return tagged[1]
+  }
+
+  return (err?.shortMessage || err?.message || 'unknown revert').toString()
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+async function readState() {
+  const { ethers } = require('ethers')
+  const blockNumber = await state.provider.getBlockNumber()
+  let job = null
+  if (state.jobId) {
+    const j = await state.escrow.getJob(state.jobId)
+    job = {
+      id: Number(j.id),
+      employer: j.employer,
+      agent: j.agent,
+      evaluator: j.evaluator,
+      amount: ethers.formatEther(j.amount),
+      workflowHash: j.workflowHash,
+      baseCommit: bytes32ToSha(j.baseCommit),
+      commitHash: bytes32ToSha(j.commitHash),
+      prUrl: j.prUrl,
+      status: Number(j.status), // 0 Funded 1 Submitted 2 Released 3 Refunded
+      statusLabel: ['FUNDED', 'SUBMITTED', 'RELEASED', 'REFUNDED'][Number(j.status)],
+    }
+  }
+  const agentBalance = await state.provider.getBalance(state.addresses.agent)
+  const employerBalance = await state.provider.getBalance(state.addresses.employer)
+
+  return {
+    chain: { ...state.chainInfo, blockNumber },
+    contract: await state.escrow.getAddress(),
+    accounts: Object.fromEntries(
+      Object.entries(state.addresses).map(([k, v]) => [k, { address: v, label: ACCOUNTS[k].label }])
+    ),
+    job,
+    pinned: state.pinned,
+    agentBalance: ethers.formatEther(agentBalance),
+    employerBalance: ethers.formatEther(employerBalance),
+    commits: listCommits(),
+    log: state.log.slice(-40),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+
+function json(res, code, body) {
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'access-control-allow-origin': '*',
+    'access-control-allow-headers': 'content-type',
+    'access-control-allow-methods': 'GET,POST,OPTIONS',
+  })
+  res.end(JSON.stringify(body))
+}
+
+async function readBody(req) {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  if (!chunks.length) return {}
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    return {}
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`)
+  if (req.method === 'OPTIONS') return json(res, 204, {})
+
+  if (url.pathname === '/') {
+    const html = fs.readFileSync(UI_FILE, 'utf8')
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    return res.end(html)
+  }
+
+  if (url.pathname === '/api/state') {
+    try {
+      return json(res, 200, await readState())
+    } catch (err) {
+      return json(res, 500, { error: err.message })
+    }
+  }
+
+  if (url.pathname === '/api/act' && req.method === 'POST') {
+    const body = await readBody(req)
+    const action = body.action
+    if (!ACTIONS[action]) return json(res, 400, { error: `unknown action: ${action}` })
+    try {
+      const result = await ACTIONS[action](body)
+      return json(res, 200, { ok: true, action, ...result })
+    } catch (err) {
+      const reason = extractRevertReason(err)
+      log(`${action}: REVERTED — ${reason}`, 'revert')
+      return json(res, 200, { ok: false, action, error: reason, raw: err.shortMessage || err.message })
+    }
+  }
+
+  return json(res, 404, { error: 'not found' })
+})
+
+async function main() {
+  state.node = await startNode()
+  state.provider = await connectProvider()
+  await deployEscrow()
+  server.listen(PORT, '127.0.0.1', () => {
+    log(`KORIN app served at http://127.0.0.1:${PORT}/`)
+    log('press Ctrl-C to stop')
+  })
+}
+
+async function shutdown() {
+  try { server.close() } catch {}
+  try { state.node?.kill('SIGTERM') } catch {}
+  process.exit(0)
+}
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+
+main().catch((err) => {
+  console.error('[korin-demo] fatal:', err)
+  process.exit(1)
+})
