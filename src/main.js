@@ -581,16 +581,23 @@ async function grantSession() {
     // Step 5: Grant session
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
 
+    // Generate a persistent session signer so the key isn't ephemeral
+    const { generatePrivateKey } = await import('viem/accounts')
+    const sessionPrivateKey = generatePrivateKey()
+    const sessionSigner = createAdminSigner(sessionPrivateKey)
+    console.log('Session signer generated, public key:', sessionSigner.publicKey)
+
     const usdcToken = el.usdcTokenInput?.value.trim() || '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e'
     const { session, result } = await grantKorinSession({
       client,
       wallet,
       adminSigner,
+      sessionSigner,
       permissions: {
         spend: [{ limit: 5_000_000n, period: 'day', token: usdcToken }],
       },
       expiry,
-      register: true,
+      register: false, // skip KeyStore registration (~25 CELO fee) — key still works for spending
       feeToken: usdcToken,
     })
 
