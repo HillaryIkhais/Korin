@@ -525,11 +525,17 @@ async function grantSession() {
     return
   }
 
+  // Normalize private key to 0x-prefixed hex
+  let normalizedKey = privateKey
+  if (!normalizedKey.startsWith('0x')) {
+    normalizedKey = '0x' + normalizedKey
+  }
+
   el.grantSessionBtn.disabled = true
   setToast('Granting Altana session on Celo…', 'info')
   try {
     const client = createAltanaClient()
-    const adminSigner = createAdminSigner(privateKey)
+    const adminSigner = createAdminSigner(normalizedKey)
 
     // Create the Altana smart wallet from the admin key
     const wallet = await client.createWallet({ signer: adminSigner })
@@ -552,7 +558,7 @@ async function grantSession() {
 
     state.altanaClient = client
     state.adminSigner = adminSigner
-    state.adminPrivateKey = privateKey
+    state.adminPrivateKey = normalizedKey
     state.agentWalletAddress = wallet.address
     state.session = session
     state.sessionSerialized = persistSession(session)
@@ -572,12 +578,14 @@ async function grantSession() {
     // Give actionable guidance for common failures
     const msg = err?.message || String(err)
     let hint = msg
-    if (msg.includes('networks') || msg.includes('filter')) {
-      hint = 'Altana SDK network config issue — check console for details'
-    } else if (msg.includes('gas') || msg.includes('insufficient') || msg.includes('balance')) {
-      hint = 'Admin wallet needs CELO on Celo mainnet (chainId 42220) for gas'
-    } else if (msg.includes('private key') || msg.includes('signer')) {
-      hint = 'Invalid private key format — use 0x-prefixed hex'
+    if (msg.includes('networks') || msg.includes('filter') || msg.includes('relay')) {
+      hint = 'Altana relay or network issue — check browser console for full error'
+    } else if (msg.includes('gas') || msg.includes('insufficient') || msg.includes('balance') || msg.includes('ceLO') || msg.includes('CELO')) {
+      hint = 'Admin wallet needs CELO on Celo mainnet (chainId 42220) for session grant gas'
+    } else if (msg.includes('private key') || msg.includes('signer') || msg.includes('invalid')) {
+      hint = 'Invalid private key — use 0x-prefixed hex (64 hex chars after 0x)'
+    } else if (msg.includes('nonce') || msg.includes('replacement')) {
+      hint = 'Nonce conflict — wait a moment and try again'
     }
     setToast('Session grant failed: ' + hint, 'error')
   } finally {
