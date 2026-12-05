@@ -40,8 +40,17 @@ import {
   isSessionKeyValid,
 } from './altana-session.js'
 import { createJob, assignAgent, submitPR, evaluateCI as escrowEvaluateCI, releasePayment, refund, validateJobParams } from './escrow.js'
+import { ATTRIBUTION_TAG, appendTagToCalldata, tagTransactionRequest } from './attribution-tag.js'
+import { registerAgentOnERC8004, isAgentRegistered } from './erc8004-registration.js'
 
 const API = '' // same origin
+
+// ---------------------------------------------------------------------------
+// Attribution tag (ERC-8021) — issued at hackathon enrollment
+// Every Celo mainnet transaction from KORIN must carry this tag in calldata.
+// ---------------------------------------------------------------------------
+
+export { ATTRIBUTION_TAG, appendTagToCalldata, tagTransactionRequest }
 
 const el = {
   modeDot: document.getElementById('mode-dot'),
@@ -65,6 +74,12 @@ const el = {
   // Receipt
   receiptBox: document.getElementById('receipt-box'),
   verifyReceiptBtn: document.getElementById('verify-receipt-btn'),
+  // Attribution tag & ERC-8004
+  attributionTagDisplay: document.getElementById('attribution-tag'),
+  copyTagBtn: document.getElementById('copy-tag-btn'),
+  agentWalletInput: document.getElementById('agent-wallet'),
+  erc8004Status: document.getElementById('erc8004-status'),
+  registerERC8004Btn: document.getElementById('register-erc8004-btn'),
 }
 
 const state = {
@@ -77,6 +92,11 @@ const state = {
   selectedCommit: null,
   lastVerdict: null,
   lastReceipt: null,
+  // Attribution tag and ERC-8004
+  attributionTag: ATTRIBUTION_TAG,
+  agentWalletAddress: null,
+  erc8004Registered: false,
+  erc8004TxHash: null,
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +319,43 @@ function renderReceipt() {
     </div>
     <pre class="mono tiny" style="background:var(--surface-hover);border:1px solid var(--border);border-radius:6px;padding:10px;overflow-x:auto">${escapeHtml(JSON.stringify(r, null, 2)).slice(0, 2000)}</pre>
   `
+}
+
+function renderAttributionTag() {
+  if (!el.attributionTagDisplay) return
+  el.attributionTagDisplay.innerHTML = `
+    <div class="metric">
+      <div class="metric-label">Attribution tag (ERC-8021)</div>
+      <div class="metric-value hash mono" style="font-size:11px">${escapeHtml(state.attributionTag)}</div>
+    </div>
+    <div class="tiny muted" style="margin-top:6px">
+      Appended to every Celo mainnet transaction calldata. Untagged transactions are never credited.
+    </div>
+  `
+}
+
+function renderERC8004() {
+  if (!el.erc8004Status) return
+  const registered = state.erc8004Registered
+  el.erc8004Status.innerHTML = `
+    <div class="metric">
+      <div class="metric-label">ERC-8004 identity</div>
+      <div class="metric-value ${registered ? 'safe' : 'warning'}">${registered ? 'REGISTERED' : 'NOT REGISTERED'}</div>
+    </div>
+    <div class="metric" style="grid-column: span 2;">
+      <div class="metric-label">Agent wallet</div>
+      <div class="metric-value hash">${escapeHtml(state.agentWalletAddress?.slice(0, 12) || '—')}…</div>
+    </div>
+    ${state.erc8004TxHash ? `
+      <div class="metric" style="grid-column: span 2;">
+        <div class="metric-label">Registration tx</div>
+        <div class="metric-value hash">${escapeHtml(state.erc8004TxHash.slice(0, 12))}…</div>
+      </div>
+    ` : ''}
+  `
+  if (el.registerERC8004Btn) {
+    el.registerERC8004Btn.disabled = registered || !state.agentWalletAddress
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -563,6 +620,56 @@ async function verifyReceiptAction() {
   setToast(result.valid ? 'Receipt signature valid' : 'Receipt signature INVALID: ' + result.reason, result.valid ? 'success' : 'danger')
 }
 
+async function copyAttributionTag() {
+  if (!state.attributionTag) {
+    setToast('No attribution tag to copy', 'error')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(state.attributionTag)
+    setToast('Attribution tag copied to clipboard', 'success')
+  } catch (err) {
+    setToast('Failed to copy tag: ' + err.message, 'error')
+  }
+}
+
+async function registerERC8004() {
+  const walletAddress = el.agentWalletInput.value.trim()
+  if (!walletAddress) {
+    setToast('Enter the agent wallet address', 'error')
+    return
+  }
+  if (!state.altanaClient || !state.adminSigner) {
+    setToast('Grant the Altana session first', 'error')
+    return
+  }
+
+  el.registerERC8004Btn.disabled = true
+  setToast('Registering agent on ERC-8004 (Celo mainnet)…', 'info')
+  try {
+    const wallet = { signer: state.adminSigner, address: walletAddress }
+    const result = await registerAgentOnERC8004({
+      client: state.altanaClient,
+      wallet,
+      adminSigner: state.adminSigner,
+      githubHandle: 'HillaryIkhais',
+    })
+
+    state.agentWalletAddress = walletAddress
+    state.erc8004Registered = true
+    state.erc8004TxHash = result.txHash
+
+    log('tx', `ERC-8004 agent registered · wallet ${walletAddress.slice(0, 12)}… · tx ${result.txHash.slice(0, 12)}…`)
+    setToast('Agent registered on ERC-8004 (Celo mainnet)', 'success')
+    renderERC8004()
+    renderEscrow()
+  } catch (err) {
+    setToast('ERC-8004 registration failed: ' + err.message, 'error')
+  } finally {
+    el.registerERC8004Btn.disabled = false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
@@ -575,12 +682,16 @@ el.evaluateBtn.addEventListener('click', evaluate)
 el.refundBtn.addEventListener('click', refundJob)
 el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
+el.copyTagBtn.addEventListener('click', copyAttributionTag)
+el.registerERC8004Btn.addEventListener('click', registerERC8004)
 
 for (const input of [el.repository, el.issueUrl, el.amount, el.employer, el.workflowFile, el.acceptanceTests, el.baseCommit]) {
   input.addEventListener('change', () => {})
 }
 
 renderChain()
+renderAttributionTag()
+renderERC8004()
 renderLog()
 renderReceipt()
 

@@ -114,10 +114,10 @@
 
   <main>
     <div class="banner info" id="env-banner">
-      <b>LOCAL EVM CHAIN (chainId 31337).</b> The escrow below is the real <span class="mono">KorinEscrow.sol</span>
-      contract running on a local Hardhat node, so the demo needs no funded wallet. The CI that judges each
-      submission is real too: it checks the submitted commit out of a real git repository and runs that
-      repository's own acceptance tests. Deployment target is Celo mainnet via the Altana session wallet.
+      <b>CELO MAINNET (chainId 42220).</b> KORIN is registered for the Celo Agents Open for Business
+      hackathon. Attribution tag <span class="mono">celo_283eadaac3cd</span> is appended to every
+      mainnet transaction calldata. The escrow contract <span class="mono">KorinEscrow.sol</span>
+      deploys to Celo mainnet; CI verification runs against real GitHub commits.
     </div>
 
     <section>
@@ -172,6 +172,35 @@ API changes are reproduced</textarea>
             Revoking cuts the agent's access immediately; the next spend attempt reverts onchain.
           </p>
         </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">🏷️</span>Attribution tag (ERC-8021)</h2>
+      <div class="card">
+        <div id="attribution-tag"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
+          <button id="copy-tag-btn" class="btn">Copy tag to clipboard</button>
+        </div>
+        <p class="tiny muted" style="margin-top:6px">
+          Issued at hackathon enrollment. Appended to every Celo mainnet transaction calldata.
+          Untagged transactions are never credited — there is no backfill.
+        </p>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title"><span class="icon">🆔</span>ERC-8004 agent identity</h2>
+      <div class="card">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input id="agent-wallet" type="text" placeholder="Agent wallet address (0x…)" class="mono" style="flex:1;min-width:200px" />
+          <button id="register-erc8004-btn" class="btn primary">Register on ERC-8004 (Celo mainnet)</button>
+        </div>
+        <div id="erc8004-status" style="margin-top:10px"></div>
+        <p class="tiny muted" style="margin-top:6px">
+          Required in every track. Registers the agent's wallet on Celo mainnet so anyone can verify
+          it before transacting. Grant the Altana session first, then register.
+        </p>
       </div>
     </section>
 
