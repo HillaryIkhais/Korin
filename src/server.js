@@ -115,14 +115,6 @@ const selfVerifier = new SelfAgentVerifier({
   register: false,
 });
 
-// Server state
-const state = {
-  job: null,
-  trustedWorkflow: null,
-  selectedCommit: null,
-  receipt: null,
-};
-
 // ---------------------------------------------------------------------------
 // Self Agent ID Verification Middleware
 // ---------------------------------------------------------------------------
@@ -164,6 +156,17 @@ async function verifySelfAgentId(req) {
 }
 
 // ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+const state = {
+  job: null,
+  trustedWorkflow: null,
+  selectedCommit: null,
+  receipt: null,
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 
@@ -198,7 +201,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
       employer,
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow,
-      commits: state.job?.commits || [],
+      commits: [],
     });
 
     res.json({ jobId: state.job.id, workflowHash: state.trustedWorkflow.workflowHash });
@@ -228,7 +231,6 @@ async function evaluate(req, res) {
     return res.status(400).json({ error: 'Fund a job first' });
   }
 
-  // Verify Self Agent ID before evaluation
   const verification = await verifySelfAgentId(req);
   if (!verification.valid) {
     return res.status(401).json({ error: verification.reason || 'Self Agent ID verification failed' });
