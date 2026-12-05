@@ -19,8 +19,6 @@ import {
   CELO,
   CELO_SEPOLIA,
   signerFromPrivateKey,
-  grantSession,
-  revokeSession,
   serializeSession,
   deserializeSession,
   getKeys,
@@ -56,7 +54,6 @@ export function createAdminSigner(privateKeyHex) {
  *
  * The session carries:
  *   - spend cap per token per day (bounds what KORIN can pay for verification)
- *   - call allowlist (only the verifier/service contracts KORIN may hit)
  *   - expiry (session auto-expires; no onchain tx needed)
  *   - registration in the KeyStore (anyone can verify the key is valid)
  *
@@ -70,12 +67,14 @@ export function createAdminSigner(privateKeyHex) {
  * @returns {Promise<{ session, result: import('@altananetwork/sdk').GrantSessionResult }>}
  */
 export async function grantKorinSession({ client, wallet, adminSigner, permissions, expiry, register = true }) {
-  const result = await grantSession(
+  const result = await client.grantSession({
     wallet,
-    adminSigner,
-    { permissions, expiry, register },
-    {}, // config: feeToken, agentIdentity
-  )
+    signer: adminSigner,
+    permissions,
+    expiry,
+    register,
+    chainId: CHAIN_ID,
+  })
 
   if (result.status !== 'granted') {
     const failed = (result.legs || [])
@@ -100,12 +99,12 @@ export async function grantKorinSession({ client, wallet, adminSigner, permissio
  * @returns {Promise<import('@altananetwork/sdk').RevokeSessionResult>}
  */
 export async function revokeKorinSession({ client, wallet, adminSigner, session }) {
-  const result = await revokeSession(
+  const result = await client.revokeSession({
     wallet,
-    adminSigner,
+    signer: adminSigner,
     session,
-    {}, // options
-  )
+    chainId: CHAIN_ID,
+  })
 
   if (result.status !== 'revoked') {
     const failed = (result.legs || [])
