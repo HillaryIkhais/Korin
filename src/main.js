@@ -595,9 +595,9 @@ async function grantSession() {
     const expiry = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
     const usdcToken = el.usdcTokenInput?.value.trim() || '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e'
 
-    // Build permissions: contract allowlist + USDT spend cap for relay fees
+    // Build permissions: USDT spend cap for relay fees
+    // calls allowlist omitted until KorinEscrow is deployed (CONTRACT_ADDRESS is zero)
     const permissions = {
-      calls: [{ to: CONTRACT_ADDRESS }], // only the KorinEscrow contract
       spend: [{ limit: 5_000_000n, period: 'day', token: usdcToken }], // 5 USDT/day
     }
 
@@ -610,7 +610,6 @@ async function grantSession() {
       expiry,
       register: false, // skip KeyStore registration fee
       feeToken: usdcToken,
-      feeSpendLimit: 10_000_000n, // 10 USDT/day for relay fees
     }
 
     // Step 6: Get a quote FIRST — do not send any transaction yet

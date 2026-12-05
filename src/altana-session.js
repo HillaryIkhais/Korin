@@ -66,7 +66,7 @@ export function createAdminSigner(privateKeyHex) {
  * @param {boolean} [params.register=true] — register key in KeyStore
  * @returns {Promise<{ session, result: import('@altananetwork/sdk').GrantSessionResult }>}
  */
-export async function grantKorinSession({ client, wallet, adminSigner, sessionSigner, permissions, expiry, register = true, feeToken, feeSpendLimit }) {
+export async function grantKorinSession({ client, wallet, adminSigner, sessionSigner, permissions, expiry, register = true, feeToken }) {
   const result = await client.grantSession({
     wallet,
     signer: adminSigner,
@@ -76,7 +76,6 @@ export async function grantKorinSession({ client, wallet, adminSigner, sessionSi
     register,
     chainId: CHAIN_ID,
     ...(feeToken ? { feeToken } : {}),
-    ...(feeSpendLimit !== undefined ? { feeSpendLimit } : {}),
   })
 
   if (result.status !== 'granted') {
