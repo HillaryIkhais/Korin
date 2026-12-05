@@ -17,6 +17,11 @@
   "dependencies": {
     "@altananetwork/sdk": "^1.2.0",
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "@selfxyz/agent-sdk": "^0.3.1",
+    "@x402/core": "^2.33.0",
+    "@x402/evm": "^2.33.0",
+    "@x402/express": "^2.33.0",
+    "@x402/fetch": "^2.33.0",
     "hardhat": "^2.30.0",
     "viem": "^2.58.10"
   }

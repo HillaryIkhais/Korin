@@ -1,7 +1,5 @@
 /**
- * main.js — KORIN independent acceptance verifier.
- *
- * Autonomous software-maintenance mandate with earned authority.
+ * main.js — KORIN independent acceptance verifier (Celo mainnet).
  *
  * A maintainer grants a bounded mandate to a verified AI agent.
  * The agent submits work. KORIN independently verifies the exact commit
@@ -10,6 +8,9 @@
  *
  * Tracks: Self Agent ID (verified agent gate) and Agent Vault
  * (sign-in without sharing credentials).
+ *
+ * Self Agent ID: agent must prove identity via Self before evaluation.
+ * x402: agent pays USDC on Celo mainnet for the verification service.
  */
 
 import {
@@ -29,7 +30,7 @@ import { ATTRIBUTION_TAG } from './attribution-tag.js'
 
 const CONTRACT_ADDRESS =
   import.meta.env.VITE_CONTRACT_ADDRESS ||
-  '0x0000000000000000000000000000000000000000'
+  '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4'
 
 const KORIN_ESCROW_ABI = [
   'function fundJob(address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline) external payable returns (uint256 jobId)',
@@ -73,11 +74,6 @@ const el = {
   receiptBox: $('receipt-box'),
   toast: $('toast'),
   log: $('log'),
-  agentIdInput: $('agent-id'),
-  verifyIdBtn: $('verify-id-btn'),
-  agentIdStatus: $('agentid-status'),
-  agentVaultBtn: $('agentvault-btn'),
-  agentVaultStatus: $('agentvault-status'),
 }
 
 // ---------------------------------------------------------------------------
@@ -89,9 +85,6 @@ const state = {
   trustedWorkflow: null,
   selectedCommit: null,
   receipt: null,
-  agentIdVerified: false,
-  agentVaultConnected: false,
-  mandate: null,
 }
 
 // ---------------------------------------------------------------------------
@@ -213,18 +206,6 @@ function renderReceipt() {
       <div class="metric"><div class="metric-label">Decision</div><div class="metric-value ${r.decision === 'RELEASE_PAYMENT' ? 'safe' : 'danger'}">${esc(r.decision)}</div></div>
     </div>
   `
-}
-
-function renderAgentId() {
-  el.agentIdStatus.innerHTML = state.agentIdVerified
-    ? `<div class="metric"><div class="metric-label">Self Agent ID</div><div class="metric-value hash hash-ok">VERIFIED</div></div>`
-    : `<div class="metric"><div class="metric-label">Self Agent ID</div><div class="metric-value hash warning">NOT VERIFIED</div></div>`
-}
-
-function renderAgentVault() {
-  el.agentVaultStatus.innerHTML = state.agentVaultConnected
-    ? `<div class="metric"><div class="metric-label">Agent Vault</div><div class="metric-value hash hash-ok">CONNECTED</div></div>`
-    : `<div class="metric"><div class="metric-label">Agent Vault</div><div class="metric-value hash warning">NOT CONNECTED</div></div>`
 }
 
 // ---------------------------------------------------------------------------
@@ -371,9 +352,8 @@ el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyTag)
 
 renderChain()
-renderTag()
 renderLog()
 renderReceipt()
 renderCommits()
 
-el.verdictBox.innerHTML = '<div class="empty-state">Fund the job, grant the Altana session, submit the commit, then let the independent evaluator run CI.</div>'
+el.verdictBox.innerHTML = '<div class="empty-state">Fund the job, grant the session, submit the commit, then let the independent evaluator run CI.</div>'
