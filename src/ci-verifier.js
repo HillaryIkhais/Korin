@@ -260,9 +260,17 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
  * @returns {Promise<Object>} acceptance receipt
  */
 export async function buildAcceptanceReceipt(ciResult, job, evaluator) {
+  // Derive the evaluator address from the signing key so the signature
+  // always verifies against the claimed address.
+  let evaluatorAddress = evaluator.address;
+  if (!evaluatorAddress && evaluator.signer?.privateKey) {
+    const { privateKeyToAddress } = await import('viem/accounts');
+    evaluatorAddress = privateKeyToAddress(evaluator.signer.privateKey);
+  }
+
   const receiptPayload = {
     schema: 'korin.acceptance-receipt.v1',
-    employer: evaluator.address,
+    employer: evaluatorAddress,
     repository: job.repository,
     githubIssueUrl: job.githubIssueUrl,
     baseCommit: ciResult.baseCommit,
@@ -280,7 +288,7 @@ export async function buildAcceptanceReceipt(ciResult, job, evaluator) {
     decision: ciResult.decision,
     decisionReason: ciResult.decisionReason,
     evaluatedAt: ciResult.evaluatedAt,
-    evaluator: evaluator.address,
+    evaluator: evaluatorAddress,
   }
 
   const canonical = JSON.stringify(receiptPayload, Object.keys(receiptPayload).sort())

@@ -14,7 +14,7 @@
  */
 
 import { execSync } from 'child_process';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, rm, access } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -103,16 +103,17 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
       return result;
     }
 
-    const testFiles = acceptanceTests
-      .map((t) => join(worktreeDir, t))
-      .filter((t) => {
-        try {
-          require('fs').accessSync(t);
-          return true;
-        } catch {
-          return false;
-        }
-      });
+    // Filter to only test files that exist at this commit
+    const testFiles = [];
+    for (const t of acceptanceTests) {
+      const fullPath = join(worktreeDir, t);
+      try {
+        await access(fullPath);
+        testFiles.push(fullPath);
+      } catch {
+        // file doesn't exist at this commit
+      }
+    }
 
     if (testFiles.length === 0) {
       result.log += `[${new Date().toISOString()}] None of the pinned acceptance test files exist at this commit\n`;
@@ -129,17 +130,18 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
       return result;
     }
 
-    result.log += `[${new Date().toISOString()}] Running: node --test ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
+    result.log += `[${new Date().toISOString()}] Running: node --test --experimental-test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
 
     let testOutput = '';
     let testPassed = true;
 
     try {
-      testOutput = execSync(`node --test ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
+      testOutput = execSync(`node --test --experimental-test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
         cwd: worktreeDir,
         stdio: ['pipe', 'pipe', 'pipe'],
         timeout: 120000,
         encoding: 'utf8',
+        env: { ...process.env, NODE_OPTIONS: '--experimental-test-reporter=tap' },
       });
     } catch (err) {
       testPassed = false;
