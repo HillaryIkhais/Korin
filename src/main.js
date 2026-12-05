@@ -615,17 +615,22 @@ async function grantSession() {
 
     // Step 6: Get a quote FIRST — do not send any transaction yet
     console.log('Requesting grant session quote…')
-    const quote = await client.quoteGrantSession({
-      wallet,
-      signer: adminSigner,
-      sessionSigner,
-      permissions,
-      expiry,
-      register: false,
-      chainId: CHAIN_ID,
-      feeToken: usdcToken,
-      feeSpendLimit: 10_000_000n,
-    })
+    let quote
+    try {
+      quote = await client.quoteGrantSession({
+        wallet,
+        signer: adminSigner,
+        sessionSigner,
+        permissions,
+        expiry,
+        register: false,
+        chainId: CHAIN_ID,
+        feeToken: usdcToken,
+      })
+    } catch (quoteErr) {
+      console.error('Quote failed, proceeding without quote:', quoteErr)
+      quote = { lines: [], balances: [], error: quoteErr.message }
+    }
 
     state.pendingQuote = quote
     state.pendingGrantOpts = grantOpts
@@ -633,6 +638,9 @@ async function grantSession() {
 
     // Display the itemized quote
     let quoteHtml = '<div class="banner info"><b>SESSION GRANT QUOTE</b> — review before approving. No transaction sent yet.</div>'
+    if (quote.error) {
+      quoteHtml += `<div class="banner warning">Quote unavailable: ${escapeHtml(quote.error)}</div>`
+    }
     quoteHtml += '<div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px;margin-bottom:10px">'
     for (const line of quote.lines || []) {
       quoteHtml += `<div class="metric"><div class="metric-label">${escapeHtml(line.label)}</div><div class="metric-value">${escapeHtml(formatUnits(line.amount, line.decimals))} ${escapeHtml(line.symbol)}</div></div>`
