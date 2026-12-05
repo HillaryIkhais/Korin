@@ -25,9 +25,17 @@ import {
 import { celo } from 'viem/chains'
 
 // ERC-8004 Registry contract on Celo mainnet.
-// The ERC-8004 standard registry address on Celo is documented at:
+// Must be configured via ERC8004_REGISTRY_ADDRESS env var — there is no
+// default placeholder. Verify the correct address at:
 // https://docs.celo.org/build-on-celo/build-with-ai/8004
-const ERC8004_REGISTRY_ADDRESS = '0x1a1445f6e1b92e2e4a7e1e9d1d2e3e4e5e6e7e8e' // placeholder — verify against Celo docs
+const ERC8004_REGISTRY_ADDRESS = process.env.ERC8004_REGISTRY_ADDRESS;
+
+if (!ERC8004_REGISTRY_ADDRESS) {
+  console.warn(
+    'WARNING: ERC8004_REGISTRY_ADDRESS not set. ERC-8004 registration will be unavailable.\n'
+    + 'Set it to the Celo mainnet ERC-8004 registry contract address.'
+  );
+}
 
 const ERC8004_REGISTRY_ABI = parseAbi([
   'function register(address agent, string calldata agentUri) external returns (uint256)',
@@ -80,6 +88,12 @@ function buildAgentUri(githubHandle, address) {
 export async function registerAgentOnERC8004({ walletClient, githubHandle }) {
   if (!walletClient) {
     throw new Error('ERC-8004 registration requires a wallet client')
+  }
+
+  if (!ERC8004_REGISTRY_ADDRESS) {
+    throw new Error(
+      'ERC-8004 registration unavailable: ERC8004_REGISTRY_ADDRESS env var not set'
+    )
   }
 
   const address = walletClient.account.address
@@ -140,6 +154,10 @@ export async function registerAgentOnERC8004({ walletClient, githubHandle }) {
  * @returns {Promise<{ registered: boolean, agentId?: bigint }>}
  */
 export async function isAgentRegistered({ publicClient, address }) {
+  if (!ERC8004_REGISTRY_ADDRESS) {
+    return { registered: false, agentId: undefined }
+  }
+
   try {
     const [agentId, isRegistered] = await publicClient.readContract({
       address: ERC8004_REGISTRY_ADDRESS,

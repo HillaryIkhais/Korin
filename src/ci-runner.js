@@ -2,21 +2,24 @@
  * ci-runner.js — Real CI test execution using isolated git worktrees.
  *
  * The evaluator checks out the exact submitted commit in a temporary
- * worktree and runs the acceptance tests there. This guarantees:
- *   - The code being tested is exactly the commit the agent submitted
- *   - No contamination from the evaluator's working directory
- *   - Each evaluation is reproducible from the commit SHA
+ * worktree and runs the employer-pinned acceptance tests there.
+ *
+ * SECURITY: Does NOT run `npm install` from the submitted repository.
+ * Untrusted install scripts can exfiltrate environment variables including
+ * signing keys. Tests are run with `node --test` against the specific
+ * acceptance test files pinned by the employer at funding time — not the
+ * repository's own test command (which could be anything).
  *
  * Pure Node.js — no external dependencies beyond the standard library.
  */
 
 import { execSync } from 'child_process';
-import { mkdtemp, rm, readFile, readdir } from 'fs/promises';
+import { mkdtemp, rm } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
 /**
- * Result of running acceptance tests.
+ * Result of running one acceptance test.
  * @typedef {Object} CITestResult
  * @property {string} testName — name of the test
  * @property {boolean} passed — whether the test passed
@@ -39,9 +42,9 @@ import { tmpdir } from 'os';
 /**
  * Run acceptance tests against a specific commit in an isolated worktree.
  *
- * @param {string} repoUrl — GitHub repository URL (e.g. https://github.com/owner/repo)
+ * @param {string} repoUrl — GitHub repository URL
  * @param {string} commitSha — the exact commit SHA to test
- * @param {string[]} acceptanceTests — list of test file patterns to run
+ * @param {string[]} acceptanceTests — list of test file paths pinned by the employer
  * @param {Object} [options]
  * @param {string} [options.baseDir] — base directory for worktrees (default: system temp)
  * @returns {Promise<CIRunResult>}
@@ -61,7 +64,7 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
   };
 
   try {
-    // Clone the repository into the worktree
+    // Clone the repository (shallow, single branch)
     result.log += `[${new Date().toISOString()}] Cloning ${repoUrl}...\n`;
     execSync(`git clone --depth 1 "${repoUrl}" "${worktreeDir}"`, {
       stdio: 'pipe',
@@ -79,37 +82,60 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
       timeout: 30000,
     });
 
-    // Install dependencies if package.json exists
-    const pkgPath = join(worktreeDir, 'package.json');
-    try {
-      await readFile(pkgPath, 'utf8');
-      result.log += `[${new Date().toISOString()}] Installing dependencies...\n`;
-      execSync(`npm install`, {
-        cwd: worktreeDir,
-        stdio: 'pipe',
-        timeout: 120000,
+    // Verify working tree is clean at the exact commit (no uncommitted changes)
+    const status = execSync(`git -C "${worktreeDir}" status --porcelain`, {
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
+    if (status.trim().length > 0) {
+      result.log += `[${new Date().toISOString()}] WARNING: working tree has uncommitted changes\n`;
+    }
+
+    // SECURITY: Do NOT run `npm install` from untrusted code.
+    // If tests need dependencies, they must already be available or the
+    // test file must be self-contained (Node stdlib only).
+    result.log += `[${new Date().toISOString()}] Skipping npm install (untrusted code — security policy)\n`;
+
+    // Run the pinned acceptance test files directly with node --test
+    // No npm test script — we control exactly which files run
+    if (acceptanceTests.length === 0) {
+      result.log += `[${new Date().toISOString()}] No acceptance tests pinned — cannot evaluate\n`;
+      return result;
+    }
+
+    const testFiles = acceptanceTests
+      .map((t) => join(worktreeDir, t))
+      .filter((t) => {
+        try {
+          require('fs').accessSync(t);
+          return true;
+        } catch {
+          return false;
+        }
       });
-    } catch (err) {
-      result.log += `[${new Date().toISOString()}] No package.json found, skipping install.\n`;
+
+    if (testFiles.length === 0) {
+      result.log += `[${new Date().toISOString()}] None of the pinned acceptance test files exist at this commit\n`;
+      acceptanceTests.forEach((t) => {
+        result.results.push({
+          testName: t,
+          passed: false,
+          error: 'test file not found at submitted commit',
+          durationMs: 0,
+        });
+      });
+      result.testsRun = acceptanceTests.length;
+      result.testsFailed = acceptanceTests.length;
+      return result;
     }
 
-    // Determine test command
-    let testCmd;
-    try {
-      const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
-      testCmd = pkg.scripts?.test || 'node --test tests/*.test.js';
-    } catch (err) {
-      testCmd = 'node --test tests/*.test.js';
-    }
-
-    // Run the acceptance tests
-    result.log += `[${new Date().toISOString()}] Running: ${testCmd}\n`;
+    result.log += `[${new Date().toISOString()}] Running: node --test ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
 
     let testOutput = '';
     let testPassed = true;
 
     try {
-      testOutput = execSync(testCmd, {
+      testOutput = execSync(`node --test ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
         cwd: worktreeDir,
         stdio: ['pipe', 'pipe', 'pipe'],
         timeout: 120000,
@@ -140,7 +166,7 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
     // Clean up worktree
     try {
       await rm(worktreeDir, { recursive: true, force: true });
-    } catch (err) {
+    } catch {
       // Ignore cleanup errors
     }
   }

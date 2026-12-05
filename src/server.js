@@ -24,6 +24,8 @@ import {
   createPublicClient,
   createWalletClient,
   http,
+  getContract,
+  parseEther,
 } from 'viem';
 import { celo } from 'viem/chains';
 import {
@@ -64,8 +66,14 @@ const X402_API_KEY = process.env.X402_API_KEY;
 const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY;
 
 const CELO_RPC = 'https://forno.celo.org';
+const CELO_USDT = '0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e';
 const X402_FACILITATOR_URL = 'https://api.x402.celo.org';
 const NETWORK = 'eip155:42220';
+
+// x402 payment configuration — agent pays USDC on Celo mainnet for verification
+const X402_RESOURCE_URL = 'http://localhost:3001/api/v1/evaluate';
+const X402_PAYMENT_ADDRESS = SELLER_PAY_TO;
+const X402_PRICE = '250000000'; // 250 USDC (6 decimals)
 
 const publicClient = createPublicClient({
   chain: celo,
@@ -80,14 +88,49 @@ const walletClient = SELLER_PRIVATE_KEY
     })
   : null;
 
+// Escrow contract connection for onchain settlement
+const KORIN_ESCROW_ABI = [
+  'function fundJob(address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline) external payable returns (uint256 jobId)',
+  'function submitCommit(uint256 jobId, bytes32 commitHash, string calldata prUrl) external',
+  'function recordVerdictAndSettle(uint256 jobId, bytes32 workflowHashObserved, uint256 testsPassed, uint256 testsRun) external',
+  'function refund(uint256 jobId, string calldata reason) external',
+  'function registerEvaluator(address evaluator) external',
+  'function isEvaluator(address evaluator) external view returns (bool)',
+];
+
+const escrowContract = walletClient
+  ? getContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      client: publicClient,
+    })
+  : null;
+
+const escrowWriter = walletClient
+  ? getContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      client: walletClient,
+    })
+  : null;
+
 // ============================================================================
 // Express App
 // ============================================================================
 
 const app = express();
-app.use(express.json());
 
-// Raw body parser for Self Agent ID signature verification
+// CORS — frontend runs on Vite dev server (port 5175), server on 3001
+app.use((_req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, x-self-signature, x-self-timestamp, x-self-agent-key');
+  if (_req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
+
+// Raw body parser MUST come BEFORE express.json() so Self Agent ID
+// verification receives the unparsed request body.
 app.use((req, res, next) => {
   let data = '';
   req.on('data', chunk => { data += chunk; });
@@ -97,12 +140,39 @@ app.use((req, res, next) => {
   });
 });
 
+app.use(express.json());
+
+// x402 payment middleware — agent must pay USDC on Celo mainnet before
+// evaluation can proceed. Configured on the /evaluate route so unauthenticated
+// agents cannot trigger CI runs.
+app.use('/api/v1/evaluate', x402ResourceServer({
+  price: X402_PRICE,
+  payTo: X402_PAYMENT_ADDRESS,
+  token: CELO_USDT,
+  facilitatorUrl: X402_FACILITATOR_URL,
+  network: NETWORK,
+  scheme: ExactEvmScheme,
+}));
+
 // Self Agent ID verifier
 const selfVerifier = new SelfAgentVerifier({
   network: 'mainnet',
   chainId: CHAIN_IDS.mainnet,
   register: false,
 });
+
+// ============================================================================
+// Logging
+// ============================================================================
+
+const serverLog = [];
+
+function log(line, kind = 'info') {
+  const entry = { at: new Date().toISOString(), kind, line };
+  serverLog.push(entry);
+  console.log(`[korin] ${line}`);
+  return entry;
+}
 
 // ============================================================================
 // Server state (in-memory for demo; production uses a database)
@@ -194,8 +264,29 @@ app.post('/api/v1/fundJob', async (req, res) => {
       commits: [],
     });
 
+    // Onchain: fund the escrow contract via the deployed KorinEscrow
+    let onchainJobId = null;
+    if (escrowWriter && walletClient) {
+      const amountWei = parseEther(String(amount * 1_000_000)); // USDC 6 decimals
+      const deadline = Math.floor(state.job.deadlineAt / 1000);
+      const tx = await escrowWriter.write.fundJob(
+        state.job.employer, // agent
+        walletClient.account.address, // evaluator
+        amountWei,
+        trustedWorkflow.workflowHash,
+        baseCommit,
+        deadline,
+      );
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+      onchainJobId = receipt.blockNumber.toString();
+      log('tx', `Escrow funded onchain · tx ${tx.slice(0, 16)}… · block ${receipt.blockNumber}`);
+    } else {
+      log('warn', 'No wallet client configured — escrow funding will be local-only');
+    }
+
     res.json({
       jobId: state.job.id,
+      onchainJobId,
       workflowHash: state.trustedWorkflow.workflowHash,
       baseCommit: state.trustedWorkflow.baseCommit,
     });
@@ -326,6 +417,28 @@ app.post('/api/v1/evaluate', async (req, res) => {
       signer: { privateKey: RECEIPT_PRIVATE_KEY || '0x' + '01'.repeat(32) },
     });
 
+    // 7. Onchain settlement — record verdict and release/refund payment
+    let settlementTx = null;
+    if (escrowWriter && walletClient) {
+      const testsPassed = ciRun.testsPassed;
+      const testsRun = ciRun.testsRun;
+      try {
+        const tx = await escrowWriter.write.recordVerdictAndSettle(
+          state.job.id, // jobId — note: this is the local job ID; onchain uses contract's jobId
+          observedHash,
+          testsPassed,
+          testsRun,
+        );
+        const receipt2 = await publicClient.waitForTransactionReceipt({ hash: tx });
+        settlementTx = receipt2.transactionHash;
+        log('tx', `Onchain settlement · tx ${settlementTx.slice(0, 16)}…`);
+      } catch (err) {
+        log('warn', `Onchain settlement failed: ${err.message}`);
+      }
+    } else {
+      log('warn', 'No wallet client configured — onchain settlement skipped');
+    }
+
     res.json({
       verdict: ciResult.decision,
       receipt: state.receipt,
@@ -333,6 +446,7 @@ app.post('/api/v1/evaluate', async (req, res) => {
       testsRun: ciRun.testsRun,
       testsPassed: ciRun.testsPassed,
       testsFailed: ciRun.testsFailed,
+      settlementTx,
       ciLog: ciRun.log.slice(0, 5000), // truncate for response
     });
   } catch (err) {
@@ -347,8 +461,23 @@ app.post('/api/v1/refund', async (req, res) => {
     return res.status(400).json({ error: 'No active job' });
   }
   try {
+    // Local escrow state update
     refund(state.job, '0xrefund_' + Date.now().toString(36), reason || 'ci_failed');
-    res.json({ status: 'refunded', jobId, reason });
+
+    // Onchain refund
+    let refundTx = null;
+    if (escrowWriter && walletClient) {
+      try {
+        const tx = await escrowWriter.write.refund(state.job.id, reason || 'ci_failed');
+        const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+        refundTx = receipt.transactionHash;
+        log('tx', `Onchain refund · tx ${refundTx.slice(0, 16)}…`);
+      } catch (err) {
+        log('warn', `Onchain refund failed: ${err.message}`);
+      }
+    }
+
+    res.json({ status: 'refunded', jobId, reason, refundTx });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

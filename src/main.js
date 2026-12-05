@@ -57,9 +57,6 @@ const el = {
   selfSignature: $('self-signature'),
   selfTimestamp: $('self-timestamp'),
   selfAgentKey: $('self-agent-key'),
-  // ERC-8004
-  erc8004Status: $('erc8004-status'),
-  erc8004RegisterBtn: $('register-erc8004-btn'),
 }
 
 // ---------------------------------------------------------------------------
@@ -375,12 +372,6 @@ async function verifyReceiptAction() {
   }
 }
 
-async function registerERC8004() {
-  const walletAddr = el.erc8004RegisterBtn.dataset.wallet || ''
-  // ERC-8004 registration is handled server-side with the evaluator's key
-  toast('ERC-8004 registration requires server-side evaluator key', 'info')
-}
-
 // ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
@@ -392,7 +383,6 @@ el.refundBtn.addEventListener('click', refundJob)
 el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyTag)
-el.erc8004RegisterBtn.addEventListener('click', registerERC8004)
 
 renderChain()
 renderLog()
