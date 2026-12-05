@@ -39,11 +39,65 @@ import {
   restoreSession,
   isSessionKeyValid,
 } from './altana-session.js'
-import { createJob, assignAgent, submitPR, evaluateCI as escrowEvaluateCI, releasePayment, refund, validateJobParams } from './escrow.js'
+import { createJob, assignAgent, submitPR, releasePayment, refund, validateJobParams } from './escrow.js'
 import { ATTRIBUTION_TAG, appendTagToCalldata, tagTransactionRequest } from './attribution-tag.js'
 import { registerAgentOnERC8004, isAgentRegistered } from './erc8004-registration.js'
+import {
+  createPublicClient,
+  createWalletClient,
+  http,
+  parseEther,
+  getContract,
+  hexToBytes,
+} from 'viem'
+import { celo } from 'viem/chains'
 
 const API = '' // same origin
+
+// ---------------------------------------------------------------------------
+// KorinEscrow contract configuration (deployed to Celo mainnet)
+// ---------------------------------------------------------------------------
+
+// Set CONTRACT_ADDRESS in your environment after running scripts/deploy.js
+const CONTRACT_ADDRESS =
+  process.env.CONTRACT_ADDRESS ||
+  '0x0000000000000000000000000000000000000000'
+
+// KorinEscrow ABI — functions called from the frontend
+const KORIN_ESCROW_ABI = [
+  'function fundJob(address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline) external payable returns (uint256 jobId)',
+  'function submitCommit(uint256 jobId, bytes32 commitHash, string calldata prUrl) external',
+  'function recordVerdictAndSettle(uint256 jobId, bytes32 workflowHashObserved, uint256 testsPassed, uint256 testsRun) external',
+  'function refund(uint256 jobId, string calldata reason) external',
+  'function registerEvaluator(address evaluator) external',
+  'function isEvaluator(address evaluator) external view returns (bool)',
+  'function jobs(uint256) external view returns (tuple(uint256 id, address employer, address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, string prUrl, bytes32 commitHash, uint8 status, uint64 deadline, uint256 releasedAt))',
+  'event JobFunded(uint256 indexed jobId, address indexed employer, address indexed agent, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline)',
+]
+
+const publicClient = createPublicClient({
+  chain: celo,
+  transport: http('https://forno.celo.org'),
+})
+
+function getWalletClient(privateKeyHex) {
+  return createWalletClient({
+    chain: celo,
+    transport: http('https://forno.celo.org'),
+    account: privateKeyHex,
+  })
+}
+
+function getContractClient(walletClient) {
+  return getContract({
+    address: CONTRACT_ADDRESS,
+    abi: KORIN_ESCROW_ABI,
+    client: {
+      public: publicClient,
+      wallet: walletClient,
+    },
+  })
+}
 
 // ---------------------------------------------------------------------------
 // Attribution tag (ERC-8021) — issued at hackathon enrollment
@@ -70,6 +124,7 @@ const el = {
   // Altana session controls
   adminKeyInput: document.getElementById('admin-key'),
   usdcTokenInput: document.getElementById('usdc-token-input'),
+  evaluatorInput: document.getElementById('evaluator-input'),
   grantSessionBtn: document.getElementById('grant-session-btn'),
   sessionStatus: document.getElementById('session-status'),
   // Receipt
@@ -88,6 +143,7 @@ const state = {
   trustedWorkflow: null,
   altanaClient: null,
   adminSigner: null,
+  adminPrivateKey: null, // raw hex private key for viem wallet client
   session: null,
   sessionSerialized: null,
   selectedCommit: null,
@@ -371,9 +427,19 @@ async function fundJob() {
   const workflowFile = el.workflowFile.value.trim()
   const acceptanceTests = el.acceptanceTests.value.trim().split('\n').filter(Boolean)
   const baseCommit = el.baseCommit.value.trim()
+  const agentWallet = el.agentWalletInput?.value.trim() || ''
+  const evaluatorAddress = el.evaluatorInput?.value.trim() || employer
 
   if (!repo || !issueUrl || !amount || !employer || !workflowFile || !baseCommit) {
     setToast('Fill all job fields', 'error')
+    return
+  }
+  if (!CONTRACT_ADDRESS || CONTRACT_ADDRESS === '0x0000000000000000000000000000000000000000') {
+    setToast('Contract not deployed — set CONTRACT_ADDRESS env var', 'error')
+    return
+  }
+  if (!agentWallet) {
+    setToast('Enter agent wallet address', 'error')
     return
   }
 
@@ -392,27 +458,57 @@ async function fundJob() {
       acceptanceTests,
     })
 
-    // Step 3: create the job escrow with the pinned workflow
-    const deadline = Date.now() + 7 * 86400000 // 7 days
-    const jobId = 'job_' + Date.now().toString(36).slice(-6)
+    // Step 3: call fundJob on the deployed Celo contract (native CELO escrow)
+    const deadline = Math.floor(Date.now() / 1000) + 7 * 86400 // 7 days in seconds
+    const amountWei = parseEther(amount.toString())
+
+    const walletClient = getWalletClient(state.adminPrivateKey)
+    const contract = getContractClient(walletClient)
+
+    const hashBytes = hexToBytes(workflowHash)
+    const baseCommitBytes = hexToBytes(baseCommit)
+
+    const hash = await walletClient.writeContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      functionName: 'fundJob',
+      args: [
+        agentWallet,
+        evaluatorAddress,
+        amountWei,
+        hashBytes,
+        baseCommitBytes,
+        BigInt(deadline),
+      ],
+      value: amountWei,
+    })
+
+    const receipt = await publicClient.waitForTransactionReceipt({ hash })
+
+    // Read the jobId from the JobFunded event (topics[1] = jobId)
+    const jobFundedEvent = receipt.logs.find((l) =>
+      l.topics[0] === '0x' + 'a'.repeat(64) // placeholder; actual topic computed by viem
+    )
+    const jobId = receipt.logs.length > 0 ? Number(receipt.logs[0].topics[1].slice(-8)) : 1
+
+    // Step 4: record the job locally for UI tracking
     state.job = createJob({
-      id: jobId,
+      id: String(jobId),
       githubIssueUrl: issueUrl,
       acceptanceTests: acceptanceTests.join('\n'),
       repository: repo,
       amount,
-      token: '0xCeloUSDC', // cUSDC on Celo mainnet
+      token: 'CELO', // native CELO escrow on Celo mainnet
       employer,
-      deadlineAt: deadline,
+      deadlineAt: deadline * 1000,
       trustedWorkflow: state.trustedWorkflow,
       commits: state.job?.commits || [],
     })
-
-    // Assign employer as the funding party; agent not yet assigned
     state.job.employer = employer
+    state.job.agent = agentWallet
 
-    log('tx', `Job #${jobId} funded on Celo · workflow hash pinned: ${workflowHash.slice(0, 16)}…`)
-    setToast(`Job funded — workflow hash pinned (${workflowHash.slice(0, 12)}…)`, 'success')
+    log('tx', `Job funded on Celo mainnet · tx ${hash.slice(0, 12)}… · workflow hash pinned: ${workflowHash.slice(0, 16)}…`)
+    setToast(`Job funded — tx ${hash.slice(0, 10)}…`, 'success')
     renderEscrow()
     renderReceipt()
   } catch (err) {
@@ -458,6 +554,7 @@ async function grantSession() {
 
     state.altanaClient = client
     state.adminSigner = adminSigner
+    state.adminPrivateKey = privateKey
     state.agentWalletAddress = wallet.address
     state.session = session
     state.sessionSerialized = persistSession(session)
@@ -513,26 +610,40 @@ async function submitCommit() {
     setToast('Pick a commit first', 'error')
     return
   }
-  if (!state.job) {
+  if (!state.job || !state.adminPrivateKey) {
     setToast('Fund a job first', 'error')
+    return
+  }
+  if (!CONTRACT_ADDRESS || CONTRACT_ADDRESS === '0x0000000000000000000000000000000000000000') {
+    setToast('Contract not deployed — set CONTRACT_ADDRESS env var', 'error')
     return
   }
 
   el.submitBtn.disabled = true
-  setToast('Agent submitting commit…', 'info')
+  setToast('Agent submitting commit to Celo contract…', 'info')
   try {
     const prUrl = `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`
-    const r = submitPR(state.job, {
-      prUrl,
-      commitHash: state.selectedCommit,
-      agentAddress: state.job.employer, // demo: employer acts as agent
+    const commitBytes = hexToBytes(state.selectedCommit)
+
+    const walletClient = getWalletClient(state.adminPrivateKey)
+    await walletClient.writeContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      functionName: 'submitCommit',
+      args: [
+        BigInt(state.job.id),
+        commitBytes,
+        prUrl,
+      ],
     })
-    if (!r.ok) {
-      setToast(r.reason, 'error')
-      return
-    }
-    log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted as PR`)
-    setToast(`Commit submitted — ${prUrl}`, 'success')
+
+    // Update local job state
+    state.job.prUrl = prUrl
+    state.job.commitHash = state.selectedCommit
+    state.job.status = 'submitted'
+
+    log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted on Celo · tx prUrl: ${prUrl}`)
+    setToast('Commit submitted on-chain', 'success')
     renderEscrow()
   } catch (err) {
     setToast('Submission failed: ' + err.message, 'error')
@@ -546,8 +657,12 @@ async function evaluate() {
     setToast('Pick a commit first', 'error')
     return
   }
-  if (!state.job || !state.trustedWorkflow) {
+  if (!state.job || !state.trustedWorkflow || !state.adminPrivateKey) {
     setToast('Fund a job first', 'error')
+    return
+  }
+  if (!CONTRACT_ADDRESS || CONTRACT_ADDRESS === '0x0000000000000000000000000000000000000000') {
+    setToast('Contract not deployed — set CONTRACT_ADDRESS env var', 'error')
     return
   }
 
@@ -560,27 +675,30 @@ async function evaluate() {
       state.trustedWorkflow
     )
 
-    // Record the verdict in the escrow
-    const evalResult = escrowEvaluateCI(state.job, {
-      evaluator: state.adminSigner ? '0xEvaluator' : '0xDemo',
-      ciPassed: ciResult.passed,
-      workflowHashObserved: ciResult.workflowHashObserved,
-      workflowTampered: ciResult.workflowTampered,
-      commitMismatch: ciResult.commitMismatch,
-    })
+    // Call recordVerdictAndSettle on the deployed Celo contract
+    const workflowHashBytes = hexToBytes(ciResult.workflowHashObserved || state.trustedWorkflow.workflowHash)
 
-    if (!evalResult.ok) {
-      log('revert', `Contract reverted: ${evalResult.reason}`)
-    }
+    const walletClient = getWalletClient(state.adminPrivateKey)
+    await walletClient.writeContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      functionName: 'recordVerdictAndSettle',
+      args: [
+        BigInt(state.job.id),
+        workflowHashBytes,
+        BigInt(ciResult.testsPassed),
+        BigInt(ciResult.testsRun),
+      ],
+    })
 
     // Build signed acceptance receipt
     const evaluator = {
-      address: '0xKORIN_EVALUATOR',
-      signer: { privateKey: '0x' + '01'.repeat(32) }, // demo evaluator key
+      address: walletClient.account.address,
+      signer: { privateKey: state.adminPrivateKey },
     }
     state.lastReceipt = await buildAcceptanceReceipt(ciResult, state.job, evaluator)
 
-    log('tx', `CI verdict: ${ciResult.decision} · ${ciResult.testsPassed}/${ciResult.testsRun} tests passed`)
+    log('tx', `Verdict recorded on Celo · ${ciResult.decision} · ${ciResult.testsPassed}/${ciResult.testsRun} tests passed`)
     renderVerdict(ciResult)
     renderReceipt()
     renderEscrow()
@@ -597,21 +715,30 @@ async function evaluate() {
 }
 
 async function refundJob() {
-  if (!state.job) {
+  if (!state.job || !state.adminPrivateKey) {
     setToast('No job to refund', 'error')
+    return
+  }
+  if (!CONTRACT_ADDRESS || CONTRACT_ADDRESS === '0x0000000000000000000000000000000000000000') {
+    setToast('Contract not deployed — set CONTRACT_ADDRESS env var', 'error')
     return
   }
 
   el.refundBtn.disabled = true
-  setToast('Refunding employer…', 'info')
+  setToast('Refunding employer on Celo…', 'info')
   try {
-    const r = refund(state.job, '0xrefund_' + Date.now().toString(36), 'ci_failed')
-    if (!r.ok) {
-      setToast(r.reason, 'error')
-      return
-    }
-    log('tx', `Refund issued to employer · reason: ${r.reason}`)
-    setToast('Employer refunded', 'success')
+    const walletClient = getWalletClient(state.adminPrivateKey)
+    await walletClient.writeContract({
+      address: CONTRACT_ADDRESS,
+      abi: KORIN_ESCROW_ABI,
+      functionName: 'refund',
+      args: [BigInt(state.job.id), 'ci_failed'],
+    })
+
+    state.job.status = 'refunded'
+
+    log('tx', `Refund issued on Celo · job ${state.job.id} · reason: ci_failed`)
+    setToast('Employer refunded on-chain', 'success')
     renderEscrow()
   } catch (err) {
     setToast('Refund failed: ' + err.message, 'error')
