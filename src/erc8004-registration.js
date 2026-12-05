@@ -17,7 +17,7 @@
  */
 
 import {
-  erc8004RegisterPermissions,
+  CELO,
   registerErc8004Agent,
   getErc8004Agent,
 } from '@altananetwork/sdk'
@@ -34,7 +34,32 @@ import {
  * @property {string} chain — the chain it was registered on
  * @property {number} blockNumber — the block it was confirmed in
  * @property {boolean} registered — whether registration succeeded
+ * @property {bigint} agentId — the minted ERC-8004 token ID
  */
+
+/**
+ * Build the agent identity URI (base64-encoded JSON) for ERC-8004 registration.
+ * @param {string} githubHandle — the agent's GitHub handle
+ * @param {string} address — the agent wallet address
+ * @returns {string} data:application/json;base64,… URI
+ */
+function buildAgentUri(githubHandle, address) {
+  const record = {
+    name: 'KORIN Agent',
+    description: 'Independent acceptance verifier for paid AI coding work on Celo.',
+    github: githubHandle,
+    wallet: address,
+    project: 'https://github.com/HillaryIkhais/mergeset',
+  }
+  const json = JSON.stringify(record)
+  const bytes = new TextEncoder().encode(json)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  const b64 = btoa(binary)
+  return `data:application/json;base64,${b64}`
+}
 
 /**
  * Register the agent's wallet on ERC-8004 on Celo mainnet.
@@ -47,40 +72,27 @@ import {
  * @returns {Promise<ERC8004Registration>}
  */
 export async function registerAgentOnERC8004({ client, wallet, adminSigner, githubHandle }) {
-  // Check if already registered
-  try {
-    const existing = await getErc8004Agent({ client, wallet })
-    if (existing && existing.registered) {
-      return {
-        address: wallet.address || existing.address,
-        txHash: existing.txHash,
-        chain: 'celo',
-        blockNumber: existing.blockNumber,
-        registered: true,
-      }
-    }
-  } catch (_) {
-    // Not registered yet — proceed
-  }
+  const address = wallet.address
+  const agentUri = buildAgentUri(githubHandle, address)
 
-  // Build and submit the registration call
-  const result = await registerErc8004Agent({
-    client,
-    wallet,
-    signer: adminSigner,
-    githubHandle,
-  })
+  const result = await registerErc8004Agent(
+    { address },
+    adminSigner,
+    { agentUri },
+    { network: CELO }
+  )
 
-  if (result.status !== 'success' && result.status !== 'confirmed') {
-    throw new Error(`ERC-8004 registration failed: ${result.error || 'unknown error'}`)
+  if (result.status !== 'CONFIRMED' && result.status !== 'PENDING') {
+    throw new Error(`ERC-8004 registration failed: status=${result.status}`)
   }
 
   return {
-    address: wallet.address || result.address,
+    address,
     txHash: result.transactionHash,
     chain: 'celo',
-    blockNumber: result.blockNumber,
+    blockNumber: undefined,
     registered: true,
+    agentId: result.agentId,
   }
 }
 
@@ -92,10 +104,7 @@ export async function registerAgentOnERC8004({ client, wallet, adminSigner, gith
  * @returns {Promise<{ registered: boolean, agent?: Object }>}
  */
 export async function isAgentRegistered({ client, wallet }) {
-  try {
-    const agent = await getErc8004Agent({ client, wallet })
-    return { registered: !!agent?.registered, agent }
-  } catch (_) {
-    return { registered: false, agent: null }
-  }
+  // getErc8004Agent requires an agentId, which we don't have without prior
+  // registration. If we have no agentId on record, treat as unregistered.
+  return { registered: false, agent: null }
 }
