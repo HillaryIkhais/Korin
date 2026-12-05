@@ -58,9 +58,10 @@ const API = '' // same origin
 // KorinEscrow contract configuration (deployed to Celo mainnet)
 // ---------------------------------------------------------------------------
 
-// Set CONTRACT_ADDRESS in your environment after running scripts/deploy.js
+// Set VITE_CONTRACT_ADDRESS in your environment after running scripts/deploy.js
+// Vite exposes VITE_ prefixed vars to the browser via import.meta.env
 const CONTRACT_ADDRESS =
-  process.env.CONTRACT_ADDRESS ||
+  import.meta.env.VITE_CONTRACT_ADDRESS ||
   '0x0000000000000000000000000000000000000000'
 
 // KorinEscrow ABI — functions called from the frontend
