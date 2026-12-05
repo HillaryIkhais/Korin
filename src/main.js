@@ -122,6 +122,14 @@ const el = {
   escrowState: document.getElementById('escrow-state'),
   log: document.getElementById('log'),
   toast: document.getElementById('toast'),
+  // Job form inputs
+  repository: document.getElementById('repository'),
+  issueUrl: document.getElementById('issueUrl'),
+  amount: document.getElementById('amount'),
+  employer: document.getElementById('employer'),
+  workflowFile: document.getElementById('workflowFile'),
+  acceptanceTests: document.getElementById('acceptanceTests'),
+  baseCommit: document.getElementById('baseCommit'),
   // Altana session controls
   adminKeyInput: document.getElementById('admin-key'),
   usdcTokenInput: document.getElementById('usdc-token-input'),
@@ -868,10 +876,6 @@ el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyAttributionTag)
 el.registerERC8004Btn.addEventListener('click', registerERC8004)
-
-for (const input of [el.repository, el.issueUrl, el.amount, el.employer, el.workflowFile, el.acceptanceTests, el.baseCommit]) {
-  input.addEventListener('change', () => {})
-}
 
 renderChain()
 renderAttributionTag()
