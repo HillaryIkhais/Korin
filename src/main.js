@@ -661,6 +661,16 @@ async function grantSession() {
         approveBtn.disabled = true
         approveBtn.textContent = 'Granting…'
         try {
+          console.log('Grant opts being passed:', JSON.stringify({
+            walletAddress: wallet.address,
+            signerAddress: adminSigner.address,
+            sessionSignerPublicKey: sessionSigner.publicKey,
+            permissions: permissions,
+            expiry: expiry,
+            register: false,
+            feeToken: usdcToken,
+          }, (k, v) => typeof v === 'bigint' ? v.toString() + 'n' : v, 2))
+
           const { session, result } = await grantKorinSession(grantOpts)
           state.altanaClient = client
           state.adminSigner = adminSigner
