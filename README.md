@@ -1,5 +1,9 @@
 # KORIN — payment for code work that actually passes
 
+**Status: frozen.** KORIN is not being actively submitted to the Celo hackathon (deadline Dec 7, 2026). Resources have been concentrated on SLEW (Solana) and INTENTRA (Binance Agent ID). The code below is the last working state of the independent acceptance verifier; it is preserved for reference but is not being actively maintained.
+
+---
+
 You hire a coding agent to fix a bug or ship a feature. The agent submits a pull request and says it is done. You release payment. Then you run the tests and they fail — or worse, the agent changed the acceptance tests so they pass without fixing the problem.
 
 You paid for persuasive completion, not working software.
