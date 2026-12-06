@@ -57,6 +57,7 @@ const el = {
   selfSignature: $('self-signature'),
   selfTimestamp: $('self-timestamp'),
   selfAgentKey: $('self-agent-key'),
+  agentAddress: $('agent-address'),
 }
 
 // ---------------------------------------------------------------------------
@@ -274,11 +275,17 @@ async function submitCommit() {
   }
   el.submitBtn.disabled = true
   try {
+    const agentAddress = el.agentAddress.value.trim()
+    if (!agentAddress) {
+      toast('Enter agent wallet address', 'error')
+      return
+    }
     const result = await api('/submitCommit', {
       method: 'POST',
       body: JSON.stringify({
         commitSha: state.selectedCommit,
         prUrl: `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
+        agent: agentAddress,
       }),
     })
     log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted`)

@@ -114,30 +114,14 @@ app.use((_req, res, next) => {
   next();
 });
 
-// express.json() for ordinary JSON bodies
-app.use(express.json());
-
-// Raw body capture for Self Agent ID verification routes only.
-// We attach req.rawBody after express.json() has parsed, reading the raw
-// stream again is not possible, so we capture it via a custom body parser
-// that stores the raw text BEFORE json parsing, then expose it on the req.
-// The cleanest approach: capture raw body for ALL routes but only USE it
-// on /evaluate. express.json() still works because we don't consume the
-// stream — we tee it.
-app.use((req, res, next) => {
-  let data = '';
-  const origWrite = res.write;
-  res.write = function(chunk, encoding) {
-    data += chunk.toString();
-    return origWrite.call(res, chunk, encoding);
-  };
-  res.end = function(chunk, encoding) {
-    if (chunk) data += chunk.toString();
-    req.rawBody = data;
-    return origWrite.call(res, chunk, encoding);
-  };
-  next();
-});
+// express.json() with raw-body capture for Self Agent ID verification.
+// The verify callback captures the raw request body before JSON parsing,
+// so req.rawBody is available during request processing (not after res.end()).
+app.use(express.json({
+  verify: (req, res, buf) => {
+    req.rawBody = buf.toString();
+  },
+}));
 
 // Self Agent ID verifier
 const selfVerifier = new SelfAgentVerifier({
@@ -315,7 +299,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
 });
 
 app.post('/api/v1/submitCommit', async (req, res) => {
-  const { commitSha, prUrl } = req.body;
+  const { commitSha, prUrl, agent } = req.body;
 
   if (!state.job) {
     return res.status(400).json({ error: 'No active job. Fund a job first.' });
@@ -325,11 +309,21 @@ app.post('/api/v1/submitCommit', async (req, res) => {
     return res.status(400).json({ error: 'Missing commitSha' });
   }
 
+  if (!agent) {
+    return res.status(400).json({ error: 'Missing agent address' });
+  }
+
   try {
+    // Assign the agent before submitting (job starts as 'open' with no agent)
+    const assignResult = assignAgent(state.job, agent);
+    if (!assignResult.ok) {
+      return res.status(400).json({ error: assignResult.reason });
+    }
+
     submitPR(state.job, {
       prUrl: prUrl || `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
       commitHash: commitSha,
-      agentAddress: state.job.employer,
+      agentAddress: agent,
     });
 
     state.selectedCommit = commitSha;

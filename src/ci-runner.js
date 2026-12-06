@@ -130,18 +130,17 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
       return result;
     }
 
-    result.log += `[${new Date().toISOString()}] Running: node --test --experimental-test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
+    result.log += `[${new Date().toISOString()}] Running: node --test --test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
 
     let testOutput = '';
     let testPassed = true;
 
     try {
-      testOutput = execSync(`node --test --experimental-test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
+      testOutput = execSync(`node --test --test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
         cwd: worktreeDir,
         stdio: ['pipe', 'pipe', 'pipe'],
         timeout: 120000,
         encoding: 'utf8',
-        env: { ...process.env, NODE_OPTIONS: '--experimental-test-reporter=tap' },
       });
     } catch (err) {
       testPassed = false;
