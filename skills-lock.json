@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "use-api-gateway": {
+      "source": "celo-org/buy-skill",
+      "sourceType": "github",
+      "skillPath": "skills/use-api-gateway/SKILL.md",
+      "computedHash": "884fe1c138b18a81e124d11ef68fb1166e7d858b732df5a32cc7f69129940a93"
+    }
+  }
+}

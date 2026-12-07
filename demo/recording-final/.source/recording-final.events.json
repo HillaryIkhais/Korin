@@ -1,0 +1,51 @@
+[
+  {
+    "type": "click",
+    "t": 8753,
+    "x": 169,
+    "y": 450,
+    "selector": "#fund-btn"
+  },
+  {
+    "type": "click",
+    "t": 33831,
+    "x": 800,
+    "y": 450,
+    "selector": ".commit-row[data-sha=\"dfb440537557a52a39aa3f7463a21c0ef9b6abbd\"]"
+  },
+  {
+    "type": "click",
+    "t": 35074,
+    "x": 161,
+    "y": 546,
+    "selector": "#submit-btn"
+  },
+  {
+    "type": "click",
+    "t": 48780,
+    "x": 391,
+    "y": 450,
+    "selector": "#evaluate-btn"
+  },
+  {
+    "type": "click",
+    "t": 82429,
+    "x": 800,
+    "y": 401,
+    "selector": ".commit-row[data-sha=\"e89d8d7590fe346c9d01ccddac71312e9edee251\"]"
+  },
+  {
+    "type": "click",
+    "t": 83666,
+    "x": 161,
+    "y": 450,
+    "selector": "#submit-btn"
+  },
+  {
+    "type": "click",
+    "t": 93555,
+    "x": 391,
+    "y": 450,
+    "selector": "#evaluate-btn"
+  }
+]
