@@ -43,7 +43,8 @@ How it was made:
 | Celo mainnet deployment | `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4` (owner `0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A`) | deployed, **no job funded**, `totalJobs = 0` |
 | ERC-8004 identity registration | Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` on Celo mainnet | **not executed** — no registration tx exists |
 | ERC-8021 attribution suffix | `src/attribution-tag.js` | byte-for-byte equal to `@celo/attribution-tags` (`tests/attribution-tag.test.js`, 9/9) — but **no mainnet tx has been tagged**, because no mainnet tx has been sent |
-| Altana bounded session wallet | `src/altana-session.js` | implemented and unit-tested; **not demonstrated against a mainnet session** |
+| Altana bounded session wallet | — | **not in this repo** — the Altana/Self-Agent-ID modules were removed in the pivot to the Agent Vault track (`src/altana-session.js`, `src/agent-id.js` no longer exist) |
+| x402-protected evaluation | `src/server.js` (`/api/v1/evaluate`, `eip155:42220`, Celo facilitator) | implemented; **not exercised in the video** (the video runs the local demo stack) |
 | ERC-8004 registration helper | `src/erc8004-registration.js` | implemented and unit-tested; **no mainnet registration** |
 
 The demo escrow is denominated in **ETH on the local chain** (0.05 ETH). The
@@ -117,19 +118,18 @@ npm test
 | `tests/attribution-tag.test.js` | ERC-8021 suffix byte-equality with `@celo/attribution-tags` (9/9) |
 | `tests/escrow.test.js` | escrow fund / submit / release / refund invariants |
 | `tests/ci-verifier.test.js` | workflow-hash tamper detection |
-| `tests/erc8004-registration.test.js` | ERC-8004 registry calls (unit level, **no mainnet tx**) |
-| `tests/altana-session.test.js` | bounded session key: cap, allowlist, expiry, revoke |
-| `tests/agent-id.test.js` | agent identity gates |
 | `tests/reconcile.test.js` | proof-record reconciliation |
-| `tests/x402-payment.test.js` | x402 payment payload + signature |
+
+`npm test` → **12 / 12 passing** (the stale `agent-id` suite was removed with
+the module it tested).
 
 ---
 
 ## 6. Known gaps (stated, not hidden)
 
-* **No Celo mainnet activity.** No ERC-8004 registration tx, no Altana
-  session/grant/revoke tx, no funded mainnet escrow job. A judge evaluating
-  mainnet tracks will see these as missing, and they are missing.
+* **No Celo mainnet activity.** No ERC-8004 registration tx, no x402 payment on
+  Celo, no funded mainnet escrow job. A judge evaluating mainnet tracks will
+  see these as missing, and they are missing.
 * **The escrow in the demo is local ETH, not CELO.** The mainnet contract
   exists, but the payment shown in the video is a local-chain payment.
 * **The evaluator is a local process** that runs the repository's own tests in
