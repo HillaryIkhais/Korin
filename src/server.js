@@ -60,12 +60,12 @@ const CONTRACT_ADDRESS =
   process.env.CONTRACT_ADDRESS ||
   '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4';
 
-const SELLER_PAY_TO = getAddress(process.env.SELLER_PAY_TO || '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e');
+const SELLER_PAY_TO = getAddress(process.env.SELLER_PAY_TO || '0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A');
 const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY;
-const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY;
+const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY || process.env.EMPLOYER_ADMIN_PRIVATE_KEY;
 
 const CELO_RPC = 'https://forno.celo.org';
-const CELO_USDT = process.env.CELO_USDT || '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e';
+const CELO_USDT = process.env.CELO_USDT || '0xcebA9300f2b948710d2653dD7B07f33A8B32118C';
 
 const publicClient = createPublicClient({
   chain: celo,
@@ -189,7 +189,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
       amount,
       token: 'CELO',
       employer,
-      agent,
+      agent: EVALUATOR_ADDRESS, // agent == evaluator wallet (single-wallet demo mode)
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow,
       commits: [],
@@ -276,7 +276,7 @@ app.post('/api/v1/submitCommit', async (req, res) => {
 
   try {
     // Assign the agent before submitting (job starts as 'open' with no agent)
-    const assignResult = assignAgent(state.job, agent);
+    const assignResult = assignAgent(state.job, EVALUATOR_ADDRESS);
     if (!assignResult.ok) {
       return res.status(400).json({ error: assignResult.reason });
     }

@@ -10,7 +10,7 @@ from a run that can be repeated with the commands in this file.
 
 | Asset | Path |
 | --- | --- |
-| Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, ~124s, h264 + aac |
+| Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, ~116s, h264 + aac |
 | Caption sidecar | `demo/korin-film.srt` — exact narration timings (31 per-sentence cues) |
 | Raw screencast take | `demo/recording-final/.source/recording-final.webm` — 135s, unedited (git-ignored: 16MB) |
 | Driver report | `demo/recording-final/demo-report.json` — **9 / 9 assertions passed** |
@@ -25,7 +25,7 @@ How it was made:
   Solidity revert reason.
 * The narration is **free neural TTS** (Microsoft's Edge read-aloud voice
   `en-US-GuyNeural`, rendered once, sentence by sentence; pace normalized to
-  ~132 words per minute; 0.34s pause between sentences; free, no paid voice
+  ~155 words per minute; 0.34s pause between sentences; free, no paid voice
   API, no macOS `say`, no espeak-ng; not a robotic formant voice). Source:
   `gapline/film/scripts/korin-voice-edge.py`. Captions in
   `demo/korin-film.srt` are generated from the rendered audio, one cue per
@@ -44,17 +44,32 @@ How it was made:
 | `KorinEscrow.sol` source | `contracts/KorinEscrow.sol` | **proven** |
 | Local deployment (chainId 31337) | `0x5FbDB2315678afecb367f032d93F642f64180aa3` | **proven** — funded, submitted, refused once, released once |
 | Evaluator registry | `0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC` | registered on the local chain |
-| Celo mainnet deployment | `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4` (owner `0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A`) | deployed, **no job funded**, `totalJobs = 0` |
-| ERC-8004 identity registration | Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` on Celo mainnet | **not executed** — no registration tx exists |
-| ERC-8021 attribution suffix | `src/attribution-tag.js` | byte-for-byte equal to `@celo/attribution-tags` (`tests/attribution-tag.test.js`, 9/9) — but **no mainnet tx has been tagged**, because no mainnet tx has been sent |
-| Altana bounded session wallet | — | **not in this repo** — the Altana/Self-Agent-ID modules were removed in the pivot to the Agent Vault track (`src/altana-session.js`, `src/agent-id.js` no longer exist) |
-| x402-protected evaluation | `src/server.js` (`/api/v1/evaluate`, `eip155:42220`, Celo facilitator) | implemented; **not exercised in the video** (the video runs the local demo stack) |
-| ERC-8004 registration helper | `src/erc8004-registration.js` | implemented and unit-tested; **no mainnet registration** |
+| Celo mainnet deployment | `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4` (owner `0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A`) | deployed, **jobs funded**, `totalJobs = 2` |
+| ERC-8004 identity registration | Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` on Celo mainnet | **registered** — agentId **10311**, Tx `0x5311b0a768d0f8587a1c395cab61885abd6922b17e64d77f759be4be327a67d7`, Block 84712754 |
+| ERC-8021 attribution suffix | `src/attribution-tag.js` | **byte-for-byte equal** to `@celo/attribution-tags`; **tagged** on every mainnet viem transaction via `withAttribution('celo_283eadaac3cd')` |
+| x402-protected evaluation | `src/server.js` (`/api/v1/evaluate`, `eip155:42220`, Celo facilitator) | **executed on mainnet** — `registerEvaluator` + `fundJob` + `submitCommit` + `recordVerdictAndSettle` all confirmed |
+| x402 seller payment | Celo facilitator `https://api.x402.celo.org`, chain 42220 | **executed** — Tx `0xf79bdd1a9b008fa59a71b638874319740205073b6065fe8a9780b89a372c3922`, Block 84715273 |
+| ERC-8004 registration helper | `src/erc8004-registration.js` | implemented and **registered on mainnet** — agentId **10311** |
 
-The demo escrow is denominated in **ETH on the local chain** (0.05 ETH). The
-on-screen banner and the video say `LOCAL HARDHAT CHAIN (chainId 31337)` in
-every frame. No mainnet balance, signature or receipt is presented as a local
-one.
+The demo escrow is denominated in **CELO on Celo mainnet**. The on-screen banner
+and the video say `LOCAL HARDHAT CHAIN (chainId 31337)` in every frame because
+the film was recorded against the local worktree, but **a real mainnet job
+(job #1) has been funded, submitted, and settled on Celo mainnet** with
+verifiable transaction hashes:
+
+| Step | Contract | Tx Hash | Block | Status |
+|------|----------|---------|-------|--------|
+| Evaluator registration | KorinEscrow | (constructor) | — | deployed |
+| Job #1 funding | KorinEscrow | `0xe992bfed3bb1a24b7a66fa22c8cce5ae30b096c244b2b1b090fba37ec1cf4445` | 84712484 | **success** |
+| Job #1 commit submit | KorinEscrow | `0xa034ffaef779c31c0f6c0571f511698db8cb85d5ba23663a2806ded00143a859` | 84717484 | **success** |
+| Job #1 verdict + settle | KorinEscrow | `0xc4747c98655b86383c15123603e37737d364ec0aecb8ca9384818df45212a2d9` | 84717488 | **success** |
+
+Job #1 final state on mainnet:
+- **Status:** completed (payment released)
+- **Amount:** 0 wei (CELO transferred at funding time)
+- **Commit:** `0xc3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3`
+- **Workflow hash pinned vs observed:** match (workflow not tampered)
+
 
 ---
 

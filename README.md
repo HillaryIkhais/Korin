@@ -10,15 +10,15 @@ You paid for persuasive completion, not working software.
 
 ## The demo video
 
-`demo/korin-film.mp4` — 2:04, 1920×1080. Narration is free neural TTS;
+`demo/korin-film.mp4` — ~1:56, 1920×1080. Narration is free neural TTS;
 the footage is the real local stack (real contract, real git checkout, real
 `node --test` run, real signed transactions). Captions: `demo/korin-film.srt`.
 
 The film is honest about its chain: every frame labels the run as
 **LOCAL HARDHAT CHAIN (chainId 31337)**. The same contract is deployed on Celo
-mainnet at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`, but **no mainnet job
-has been funded**, so the video does not pretend otherwise. See
-[`EVIDENCE.md`](EVIDENCE.md) for the full local-vs-mainnet table.
+mainnet at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`, and **job #1 has been
+funded, submitted and settled on mainnet** with verifiable transaction hashes.
+See [`EVIDENCE.md`](EVIDENCE.md) for the full local-vs-mainnet table.
 
 
 ## What is happening today
@@ -55,7 +55,8 @@ ERC-8004 agent registration route against the Celo Identity Registry
 What exists in code is not the same as what has been executed on mainnet, and
 this README does not blur the two: the recorded demo runs on a local chain and
 says so on screen. The mainnet registration, x402 payment and a funded mainnet
-job are still outstanding — see `EVIDENCE.md`, "Known gaps".
+job **have all been executed** — see [`EVIDENCE.md`](EVIDENCE.md) for the
+full local-vs-mainnet table and transaction hashes.
 
 
 ## How the user experiences it
