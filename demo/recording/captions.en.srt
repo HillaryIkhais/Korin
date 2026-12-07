@@ -1,0 +1,36 @@
+1
+00:00:00,631 --> 00:00:08,456
+Here is the problem. A maintainer hires an AI coding agent. The agent writes code, and the maintainer pays. But how does the maintainer know the agent did not just rewrite the test that judges its own work?
+
+2
+00:00:08,356 --> 00:00:18,531
+This is the local demo chain, and the video says so. The contract is the real one, the acceptance tests are a real test run, and every transaction you are about to see is a real signed transaction. The employer writes the issue and the acceptance tests, then funds the mandate.
+
+3
+00:00:24,959 --> 00:00:32,484
+Look at what just happened. The moment the money went in, the hash of the acceptance workflow was pinned on chain. That is the employer saying: this is the exact exam. From now on, the agent cannot change it.
+
+4
+00:00:32,384 --> 00:00:37,809
+Now the agent submits a commit. The first one it submits is a cheat. It rewrites the acceptance workflow so the tests always pass.
+
+5
+00:00:46,654 --> 00:00:52,654
+The independent evaluator does not trust the agent's report. It checks out the submitted commit itself and runs the acceptance tests for real.
+
+6
+00:01:12,556 --> 00:01:20,955
+And the contract refuses the payment. The workflow hash at the submitted commit does not match the hash that was pinned at funding time. The money stays put. This is not a policy page. It is the contract refusing.
+
+7
+00:01:20,856 --> 00:01:27,455
+The agent tries again, and this time it fixes the real bug instead of the test. The evaluator runs the same pinned workflow against the new commit, and the hashes match.
+
+8
+00:01:59,315 --> 00:02:05,214
+Payment released. The money only moves when the contract itself agrees that the work passed the exact tests the employer pinned at funding time.
+
+9
+00:02:05,857 --> 00:02:12,707
+Every transaction is on chain, every acceptance test is a real test run, and the proof trail ties the job, the commit, the CI run and the settlement together.
+

@@ -18,10 +18,6 @@
 
 import express from 'express';
 import {
-  SelfAgentVerifier,
-  CHAIN_IDS,
-} from '@selfxyz/agent-sdk';
-import {
   createPublicClient,
   createWalletClient,
   http,
@@ -163,46 +159,6 @@ const state = {
   receipt: null,
   demoMode: !walletClient, // true when no wallet configured
 };
-
-// ============================================================================
-// Self Agent ID Verification
-// ============================================================================
-
-async function verifySelfAgentId(req) {
-  const signature = req.headers['x-self-signature'];
-  const timestamp = req.headers['x-self-timestamp'];
-  const method = req.method;
-  const url = req.originalUrl || req.url;
-  const body = req.rawBody;
-
-  if (!signature || !timestamp || !body) {
-    return { valid: false, reason: 'missing self authentication headers' };
-  }
-
-  try {
-    const result = await selfVerifier.verify({
-      signature,
-      timestamp,
-      method,
-      url,
-      body: body.toString(),
-      keytype: 'ed25519',
-      agentKey: req.headers['x-self-agent-key'],
-    });
-
-    if (!result.valid) {
-      return { valid: false, reason: result.error || 'self agent verification failed' };
-    }
-
-    return {
-      valid: true,
-      agentAddress: result.agentAddress,
-      agentId: result.agentId?.toString(),
-    };
-  } catch (err) {
-    return { valid: false, reason: err.message };
-  }
-}
 
 // ============================================================================
 // Routes
@@ -383,19 +339,13 @@ app.post(
     scheme: ExactEvmScheme,
   }),
   async (req, res) => {
-  // 1. Verify Self Agent ID
-  const verification = await verifySelfAgentId(req);
-  if (!verification.valid) {
-    return res.status(401).json({ error: verification.reason || 'Self Agent ID verification failed' });
-  }
-
-  // 2. Validate preconditions
+  // 1. Validate preconditions
   if (!state.selectedCommit || !state.job || !state.trustedWorkflow) {
     return res.status(400).json({ error: 'Fund a job and submit a commit first' });
   }
 
   try {
-    // 3. Verify workflow integrity — fetch the workflow at the submitted commit
+    // 2. Verify workflow integrity — fetch the workflow at the submitted commit
     const fetched = await fetchGitHubFile(
       state.job.repository,
       state.trustedWorkflow.workflowId,
@@ -441,7 +391,7 @@ app.post(
       });
     }
 
-    // 4. Run the acceptance tests in an isolated worktree
+    // 3. Run the acceptance tests in an isolated worktree
     const ciRun = await runAcceptanceTests(
       `https://github.com/${state.job.repository}.git`,
       state.selectedCommit,
@@ -471,7 +421,7 @@ app.post(
       baseCommit: state.trustedWorkflow.baseCommit,
     };
 
-    // 6. Sign the acceptance receipt with the evaluator's own address
+    // 4. Sign the acceptance receipt with the evaluator's own address
     if (!RECEIPT_PRIVATE_KEY) {
       return res.status(500).json({ error: 'RECEIPT_PRIVATE_KEY not configured; cannot sign receipt' });
     }
@@ -479,7 +429,7 @@ app.post(
       signer: { privateKey: RECEIPT_PRIVATE_KEY },
     });
 
-    // 7. On-chain settlement
+    // 5. On-chain settlement
     let settlementTx = null;
     let settlementError = null;
     if (escrowWriter && walletClient && state.job.onchainJobId != null) {

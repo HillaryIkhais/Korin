@@ -15,7 +15,11 @@ import {
   verifyReceipt,
   fetchGitHubFile,
 } from './crypto-utils.js'
-import { ATTRIBUTION_TAG } from './attribution-tag.js'
+import {
+  ATTRIBUTION_TAG,
+  ATTRIBUTION_CODES,
+  ATTRIBUTION_SUFFIX,
+} from './attribution-tag.js'
 
 // ---------------------------------------------------------------------------
 // Config
@@ -72,10 +76,6 @@ const el = {
   toast: $('toast'),
   log: $('log'),
   pinnedHash: $('pinned-hash'),
-  // Self Agent ID
-  selfSignature: $('self-signature'),
-  selfTimestamp: $('self-timestamp'),
-  selfAgentKey: $('self-agent-key'),
   agentAddress: $('agent-address'),
 }
 
@@ -131,21 +131,31 @@ function renderLog() {
 /** Pull the authoritative state from the server and re-render. */
 async function refreshState() {
   const s = await api('/state')
+  if (s.chain) renderChain(s.chain)
   if (s.job) {
     state.job = s.job
     state.trustedWorkflow = s.job.trustedWorkflow || s.trustedWorkflow
     state.receipt = s.receipt || state.receipt
-    renderEscrow()
+    renderCommits()
+    renderReceipt()
+  } else {
+    state.job = null
+    state.trustedWorkflow = null
+    state.selectedCommit = null
+    state.receipt = null
     renderCommits()
     renderReceipt()
   }
+  // Always render the escrow panel, so the empty state shows when there is
+  // no funded mandate yet.
+  renderEscrow()
   // The server keeps the authoritative event log; mirror it into the
   // page's log so the proof trail is visible after a reload.
   if (Array.isArray(s.log) && s.log.length) {
     const entries = s.log.map((e) => ({
       kind: e.kind || 'tx',
       line: e.line,
-      ts: e.ts || Date.now(),
+      ts: e.ts || (e.at ? Date.parse(e.at) : Date.now()),
     }))
     localStorage.setItem('korin-log', JSON.stringify(entries))
     renderLog()
@@ -154,18 +164,20 @@ async function refreshState() {
 }
 
 async function api(path, options = {}) {
-  // /state and /act on the demo server; /api/v1/... on the full backend.
-  const url = path === '/state' || path === '/verifyReceipt'
-    ? `/api${path}`
-    : `/api/act`
-  const body = path === '/state' || path === '/verifyReceipt'
-    ? undefined
-    : JSON.stringify({ action: path.replace(/^\//, ''), ...(options.body || {}) })
+  // /state and /verifyReceipt are reads; everything else is an action.
+  const isRead = path === '/state' || path === '/verifyReceipt'
+  const url = isRead ? `/api${path}` : `/api/act`
+
+  let payload
+  if (!isRead) {
+    const raw = typeof options.body === 'string' ? JSON.parse(options.body || '{}') : (options.body || {})
+    payload = JSON.stringify({ action: path.replace(/^\//, ''), ...raw })
+  }
+
   const res = await fetch(url, {
-    method: options.method || (body ? 'POST' : 'GET'),
+    method: options.method || (payload ? 'POST' : 'GET'),
     headers: { 'Content-Type': 'application/json', ...options.headers },
-    body,
-    ...(options.method === 'POST' ? {} : {}),
+    body: payload,
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }))
@@ -181,9 +193,41 @@ async function api(path, options = {}) {
 // Render
 // ---------------------------------------------------------------------------
 
-function renderChain() {
-  el.modeDot.textContent = '● CELO MAINNET'
-  el.modeLabel.textContent = 'chainId 42220 · KORIN acceptance verifier'
+/**
+ * Show which chain this page is actually talking to.
+ *
+ * The banner must never claim mainnet while running on a local chain:
+ * the escrow, the CI run and the settlement are real, but the chain is not
+ * Celo mainnet, and the video says so out loud.
+ */
+function renderChain(chain) {
+  if (!chain) return
+  const local = Number(chain.chainId) !== 42220
+  el.modeDot.textContent = local ? '● LOCAL CHAIN' : '● CELO MAINNET'
+  el.modeDot.className = local ? 'dot' : 'dot live'
+  el.modeLabel.textContent = `chainId ${chain.chainId} · ${chain.name || 'chain'}`
+  const banner = document.getElementById('env-banner')
+  if (!banner) return
+  if (local) {
+    banner.className = 'banner warning'
+    banner.innerHTML =
+      `<b>LOCAL HARDHAT CHAIN (chainId ${esc(chain.chainId)}).</b> ` +
+      `This is the demo stack, not Celo mainnet. The escrow contract is real, ` +
+      `the acceptance tests are a real <span class="mono">node --test</span> run against a real ` +
+      `commit, and the funding, submission and settlement transactions are real signed transactions ` +
+      `with real hashes and real revert reasons — on this local chain. ` +
+      `On Celo mainnet the same contract is deployed at ` +
+      `<span class="mono">${esc(CONTRACT_ADDRESS)}</span>, and every transaction carries the ` +
+      `ERC-8021 attribution suffix <span class="mono">${esc(ATTRIBUTION_TAG)}</span>.`
+  } else {
+    banner.className = 'banner info'
+    banner.innerHTML =
+      `<b>CELO MAINNET (chainId ${esc(chain.chainId)}).</b> ` +
+      `The escrow contract <span class="mono">KorinEscrow.sol</span> is deployed at ` +
+      `<span class="mono">${esc(CONTRACT_ADDRESS)}</span>. Attribution tag ` +
+      `<span class="mono">${esc(ATTRIBUTION_TAG)}</span> is appended to every mainnet ` +
+      `transaction calldata.`
+  }
 }
 
 function renderCommits() {
@@ -334,8 +378,12 @@ async function fundJob() {
     el.pinnedHash.textContent = `Pinned: ${result.workflowHash.slice(0, 16)}…`
     log('tx', `Mandate funded · workflow hash pinned: ${result.workflowHash.slice(0, 16)}…`)
     toast('Mandate funded — workflow hash pinned', 'success')
-    renderEscrow()
-    renderCommits()
+    if (DEMO_MODE) {
+      await refreshState()
+    } else {
+      renderEscrow()
+      renderCommits()
+    }
   } catch (err) {
     toast('Funding failed: ' + err.message, 'error')
   } finally {
@@ -365,7 +413,11 @@ async function submitCommit() {
     })
     log('tx', `Commit ${state.selectedCommit.slice(0, 12)}… submitted`)
     toast('Commit submitted', 'success')
-    renderEscrow()
+    if (DEMO_MODE) {
+      await refreshState()
+    } else {
+      renderEscrow()
+    }
   } catch (err) {
     toast('Submit failed: ' + err.message, 'error')
   } finally {
@@ -379,38 +431,23 @@ async function evaluate() {
     return
   }
 
-  const signature = el.selfSignature.value.trim()
-  const timestamp = el.selfTimestamp.value.trim()
-  const agentKey = el.selfAgentKey.value.trim()
-
-  // The hosted backend authenticates the evaluator with a Self Agent ID
-  // signature. The local stack runs the same evaluator key server-side.
-  if (!DEMO_MODE && (!signature || !timestamp || !agentKey)) {
-    toast('Provide Self Agent ID signature, timestamp, and agent key', 'error')
-    return
-  }
-
   el.evaluateBtn.disabled = true
   toast('Running independent CI…', 'info')
   try {
-    const headers = DEMO_MODE
-      ? {}
-      : {
-          'x-self-signature': signature,
-          'x-self-timestamp': timestamp,
-          'x-self-agent-key': agentKey,
-        }
     const result = await api('/evaluate', {
       method: 'POST',
-      headers,
       body: JSON.stringify({ commitSha: state.selectedCommit }),
     })
 
     state.receipt = result.receipt
     log('tx', `Verdict: ${result.verdict}`)
     renderVerdict(result)
-    renderReceipt()
-    renderEscrow()
+    if (DEMO_MODE) {
+      await refreshState()
+    } else {
+      renderReceipt()
+      renderEscrow()
+    }
     toast(result.verdict === 'RELEASE_PAYMENT' ? 'Payment released' : 'Payment refused', result.verdict === 'RELEASE_PAYMENT' ? 'success' : 'warning')
   } catch (err) {
     toast('Evaluation failed: ' + err.message, 'error')
@@ -437,10 +474,32 @@ async function refundJob() {
   }
 }
 
+/** Render the ERC-8021 attribution panel: both codes and the wire suffix. */
+function renderAttribution() {
+  const box = document.getElementById('attribution-tag')
+  if (!box) return
+  box.innerHTML = `
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px,1fr));gap:12px">
+      <div class="metric">
+        <div class="metric-label">Enrollment tag</div>
+        <div class="metric-value hash">${esc(ATTRIBUTION_CODES[0])}</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">Repository code</div>
+        <div class="metric-value hash">${esc(ATTRIBUTION_CODES[1])}</div>
+      </div>
+    </div>
+    <div class="metric" style="margin-top:12px">
+      <div class="metric-label">ERC-8021 calldata suffix (what the verifier decodes)</div>
+      <div class="metric-value hash" style="word-break:break-all;line-height:1.5">${esc(ATTRIBUTION_SUFFIX)}</div>
+    </div>
+  `
+}
+
 async function copyTag() {
   try {
-    await navigator.clipboard.writeText(ATTRIBUTION_TAG)
-    toast('Tag copied', 'success')
+    await navigator.clipboard.writeText(ATTRIBUTION_SUFFIX)
+    toast('Attribution suffix copied', 'success')
   } catch (err) {
     toast('Copy failed: ' + err.message, 'error')
   }
@@ -471,26 +530,18 @@ el.verifyReceiptBtn.addEventListener('click', verifyReceiptAction)
 el.refreshBtn.addEventListener('click', renderLog)
 el.copyTagBtn.addEventListener('click', copyTag)
 
-renderChain()
 renderLog()
 renderReceipt()
 renderCommits()
+renderEscrow()
+renderAttribution()
 
 el.verdictBox.innerHTML = '<div class="empty-state">Fund the job, submit the commit, then let the independent evaluator run CI.</div>'
 
 // Load current state from server
 ;(async () => {
   try {
-    const s = await api('/state')
-    if (s.job) {
-      state.job = s.job
-      state.trustedWorkflow = s.trustedWorkflow
-      state.selectedCommit = s.selectedCommit
-      state.receipt = s.receipt
-      renderEscrow()
-      renderCommits()
-      if (s.receipt) renderReceipt()
-    }
+    await refreshState()
   } catch (err) {
     // Server may not be running — that's OK for offline demo
     log('info', `Backend not reachable: ${err.message}`)

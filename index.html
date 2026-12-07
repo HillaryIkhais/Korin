@@ -102,8 +102,8 @@
       <div class="tagline">Acceptance tests are pinned before the agent starts. The evidence decides the payment.</div>
     </div>
     <div class="status">
-      <span id="mode-dot" class="dot live">● CELO MAINNET</span>
-      <span id="mode-label" class="mono">chainId 42220 · KORIN acceptance verifier</span>
+      <span id="mode-dot" class="dot live">● CONNECTING</span>
+      <span id="mode-label" class="mono">reading chain…</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
       <button id="refresh-btn" class="btn">Refresh</button>
@@ -114,10 +114,7 @@
 
   <main>
     <div class="banner info" id="env-banner">
-      <b>CELO MAINNET (chainId 42220).</b> KORIN is registered for the Celo Agents Open for Business
-      hackathon. Attribution tag <span class="mono">celo_283eadaac3cd</span> is appended to every
-      mainnet transaction calldata. The escrow contract <span class="mono">KorinEscrow.sol</span>
-      deploys to Celo mainnet; CI verification runs against real GitHub commits.
+      <b>Reading the chain…</b> This banner states which chain the page is actually talking to.
     </div>
 
     <section>
@@ -167,11 +164,12 @@ API changes are reproduced</textarea>
       <div class="card">
         <div id="attribution-tag"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px">
-          <button id="copy-tag-btn" class="btn">Copy tag to clipboard</button>
+          <button id="copy-tag-btn" class="btn">Copy suffix to clipboard</button>
         </div>
         <p class="tiny muted" style="margin-top:6px">
-          Issued at hackathon enrollment. Appended to every Celo mainnet transaction calldata.
-          Untagged transactions are never credited — there is no backfill.
+          Two codes are attached in every transaction: the tag issued at hackathon enrollment and the
+          code derived from this repository. ERC-8021 encodes both in one suffix, so the verifier can
+          credit either. Untagged transactions are never credited — there is no backfill.
         </p>
       </div>
     </section>

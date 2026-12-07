@@ -49,6 +49,7 @@ const state = {
   escrow: null,
   jobId: 0,
   pinned: null, // { workflowHash, baseCommit, workflowId }
+  settlementTxHash: null,
   log: [],
   chainInfo: null,
 }
@@ -392,6 +393,7 @@ const ACTIONS = {
       const tx = await contract.recordVerdictAndSettle(...args)
       const receipt = await tx.wait()
       settlement = { ok: true, txHash: receipt.hash, blockNumber: receipt.blockNumber }
+      state.settlementTxHash = receipt.hash
       log(`PAYMENT RELEASED — tx ${receipt.hash}`, 'tx')
     }
 
