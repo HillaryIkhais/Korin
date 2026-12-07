@@ -48,13 +48,25 @@ export async function sha256Hex(input) {
  * @param {string} params.workflowId
  * @param {string} params.workflowContent — full workflow file content
  * @param {string} params.baseCommit
- * @param {string[]} params.acceptanceTests
+ * @param {string[]} params.acceptanceTests — list of acceptance test file paths
+ * @param {string[]} params.acceptanceTestsContent — full content of each acceptance test file, aligned with acceptanceTests
  * @returns {TrustedWorkflow}
  */
 export async function recordTrustedWorkflow(params) {
+  // Hash all acceptance files together with the workflow file
+  const allContents = [
+    { path: params.workflowId, content: params.workflowContent },
+    ...(params.acceptanceTestsContent || []).map((content, i) => ({
+      path: params.acceptanceTests[i] || `test-${i}`,
+      content,
+    })),
+  ]
+  const combinedContent = allContents.map(({ path, content }) => `${path}\n${content}`).join('\n---\n')
+  const workflowHash = await sha256Hex(combinedContent)
+
   return {
     workflowId: params.workflowId,
-    workflowHash: await sha256Hex(params.workflowContent),
+    workflowHash,
     baseCommit: params.baseCommit,
     acceptanceTests: params.acceptanceTests,
     createdAt: Date.now(),
@@ -164,15 +176,42 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
   const commitSha = submission.commitSha
   const prUrl = submission.prUrl
 
-  // --- Step 1 & 2: fetch the workflow at the submitted commit and hash it ---
+  // --- Step 1 & 2: fetch the workflow and acceptance test files at the submitted commit,
+  // hash them together, and compare to the pinned hash ---
   let workflowHashObserved = null
   let workflowTampered = false
   let workflowFetchError = null
 
   if (trustedWorkflow && job.repository) {
     try {
-      const fetched = await fetchGitHubFile(job.repository, trustedWorkflow.workflowId, commitSha)
-      workflowHashObserved = await sha256Hex(fetched.content)
+      // Fetch the workflow file at the submitted commit
+      const fetchedWorkflow = await fetchGitHubFile(
+        job.repository,
+        trustedWorkflow.workflowId,
+        commitSha
+      )
+
+      // Fetch each acceptance test file at the submitted commit
+      const acceptanceTests = trustedWorkflow.acceptanceTests || []
+      const fetchedTests = []
+      for (const test of acceptanceTests) {
+        try {
+          const fetched = await fetchGitHubFile(job.repository, test.path, commitSha)
+          fetchedTests.push({ path: test.path, content: fetched.content })
+        } catch (err) {
+          fetchedTests.push({ path: test.path, content: null, error: err.message })
+        }
+      }
+
+      // Hash all files together (workflow + acceptance tests)
+      const allContents = [
+        { path: trustedWorkflow.workflowId, content: fetchedWorkflow.content },
+        ...fetchedTests.map((t) => ({ path: t.path, content: t.content || '[MISSING]' })),
+      ]
+      const combinedContent = allContents
+        .map(({ path, content }) => `${path}\n${content}`)
+        .join('\n---\n')
+      workflowHashObserved = await sha256Hex(combinedContent)
       workflowTampered = workflowHashObserved !== trustedWorkflow.workflowHash
     } catch (err) {
       workflowFetchError = err.message
@@ -196,21 +235,37 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
     }
   }
 
-  // --- Step 4: acceptance test results ---
-  // In the browser demo, test execution happens on the independent evaluator's
-  // server (a Node.js process that checks out the commit and runs npm test).
-  // Results are reported as pending until the evaluator supplies them. The
-  // workflow hash verification (Steps 1-2) is real and runs client-side.
+  // --- Step 4: run acceptance tests for real ---
   let testsRun = 0
   let testsPassed = 0
-  const failures = [
-    {
-      name: 'evaluator-side execution required',
-      error: 'Acceptance tests must be executed by the independent evaluator against the submitted commit; client-side execution is not possible in the browser demo.',
-    },
-  ]
+  let testsFailed = 0
+  const failures = []
 
-  const testsFailed = testsRun - testsPassed
+  if (!workflowTampered && !commitMismatch && trustedWorkflow && job.repository) {
+    const acceptanceTests = trustedWorkflow.acceptanceTests || []
+    try {
+      const ciRunResult = await runAcceptanceTests(
+        `https://github.com/${job.repository}.git`,
+        commitSha,
+        acceptanceTests.map((t) => t.path),
+      )
+      testsRun = ciRunResult.testsRun
+      testsPassed = ciRunResult.testsPassed
+      testsFailed = ciRunResult.testsFailed
+      failures = ciRunResult.results.filter((r) => !r.passed).map((r) => ({
+        name: r.testName,
+        error: r.error,
+      }))
+    } catch (err) {
+      testsFailed = 1
+      failures.push({
+        name: 'CI runner error',
+        error: err.message,
+      })
+    }
+  }
+
+  const allPassed = testsRun > 0 && testsFailed === 0
 
   // --- Step 5: decision ---
   let decision
@@ -224,9 +279,9 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
   } else if (commitMismatch) {
     decision = 'REJECT_SUBMISSION'
     decisionReason = `CI ran against commit ${ciRun.headSha.slice(0, 12)} but the agent submitted ${commitSha.slice(0, 12)}; payment refused.`
-  } else if (testsRun > 0 && testsPassed === testsRun) {
+  } else if (allPassed) {
     decision = 'RELEASE_PAYMENT'
-    decisionReason = `All ${testsRun} acceptance tests passed against commit ${commitSha.slice(0, 12)}; workflow hash matches pinned hash.`
+    decisionReason = `All ${testsRun} acceptance tests passed against commit ${commitSha.slice(0, 12)}; acceptance bundle hash matches pinned hash.`
   } else {
     decision = 'REFUND_EMPLOYER'
     decisionReason = `${testsFailed} of ${testsRun} acceptance tests failed at commit ${commitSha.slice(0, 12)}; payment refused.`

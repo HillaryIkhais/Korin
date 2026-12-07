@@ -223,13 +223,25 @@ async function fundJob() {
   }
 
   el.fundBtn.disabled = true
-  toast('Reading workflow and pinning hash…', 'info')
+  toast('Reading workflow and acceptance tests, pinning hash…', 'info')
   try {
+    // Fetch workflow file and all acceptance test files at base commit
+    const fetchedWorkflow = await fetchGitHubFile(repo, workflowFile, baseCommit)
+    const acceptanceTestContents = await Promise.all(
+      tests.map(async (testPath) => {
+        try {
+          const fetched = await fetchGitHubFile(repo, testPath, baseCommit)
+          return fetched.content
+        } catch (err) {
+          return `[FILE NOT FOUND: ${testPath}]`
+        }
+      })
+    )
     const result = await api('/fundJob', {
       method: 'POST',
       body: JSON.stringify({
         repo, issueUrl, amount, employer,
-        workflowFile, acceptanceTests: tests, baseCommit,
+        workflowFile, acceptanceTests: tests, acceptanceTestContents, baseCommit,
       }),
     })
 
@@ -238,6 +250,7 @@ async function fundJob() {
       workflowHash: result.workflowHash,
       baseCommit: result.baseCommit,
       acceptanceTests: tests,
+      acceptanceTestsContent,
       createdAt: Date.now(),
     }
     state.job = {
