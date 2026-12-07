@@ -61,7 +61,7 @@ const CONTRACT_ADDRESS =
   '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4';
 
 const SELLER_PAY_TO = getAddress(process.env.SELLER_PAY_TO || '0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A');
-const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY;
+const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY || process.env.EMPLOYER_ADMIN_PRIVATE_KEY;
 const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY || process.env.EMPLOYER_ADMIN_PRIVATE_KEY;
 
 const CELO_RPC = 'https://forno.celo.org';
@@ -189,7 +189,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
       amount,
       token: 'CELO',
       employer,
-      agent: EVALUATOR_ADDRESS, // agent == evaluator wallet (single-wallet demo mode)
+      agent, // agent from request body
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow,
       commits: [],
@@ -276,7 +276,7 @@ app.post('/api/v1/submitCommit', async (req, res) => {
 
   try {
     // Assign the agent before submitting (job starts as 'open' with no agent)
-    const assignResult = assignAgent(state.job, EVALUATOR_ADDRESS);
+    const assignResult = assignAgent(state.job, agent);
     if (!assignResult.ok) {
       return res.status(400).json({ error: assignResult.reason });
     }
@@ -284,7 +284,7 @@ app.post('/api/v1/submitCommit', async (req, res) => {
     submitPR(state.job, {
       prUrl: prUrl || `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
       commitHash: commitSha,
-      agentAddress: EVALUATOR_ADDRESS,
+      agentAddress: agent,
     });
 
     state.selectedCommit = commitSha;
