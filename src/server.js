@@ -28,6 +28,7 @@ import {
   getContract,
   parseEther,
 } from 'viem';
+import { withAttribution } from '@celo/attribution-tags';
 import {
   paymentMiddleware,
   x402ResourceServer,
@@ -79,7 +80,7 @@ const walletClient = SELLER_PRIVATE_KEY
       chain: celo,
       transport: http(CELO_RPC),
       account: SELLER_PRIVATE_KEY,
-    })
+    }).extend(withAttribution('celo_283eadaac3cd'))
   : null;
 
 const EVALUATOR_ADDRESS = walletClient
@@ -424,8 +425,11 @@ app.post(
       };
 
       // Sign with the evaluator's own address so verification passes
+      if (!RECEIPT_PRIVATE_KEY) {
+        return res.status(500).json({ error: 'RECEIPT_PRIVATE_KEY not configured; cannot sign receipt' });
+      }
       state.receipt = await buildAcceptanceReceipt(ciResult, state.job, {
-        signer: { privateKey: RECEIPT_PRIVATE_KEY || '0x' + '01'.repeat(32) },
+        signer: { privateKey: RECEIPT_PRIVATE_KEY },
       });
 
       return res.json({
@@ -468,8 +472,11 @@ app.post(
     };
 
     // 6. Sign the acceptance receipt with the evaluator's own address
+    if (!RECEIPT_PRIVATE_KEY) {
+      return res.status(500).json({ error: 'RECEIPT_PRIVATE_KEY not configured; cannot sign receipt' });
+    }
     state.receipt = await buildAcceptanceReceipt(ciResult, state.job, {
-      signer: { privateKey: RECEIPT_PRIVATE_KEY || '0x' + '01'.repeat(32) },
+      signer: { privateKey: RECEIPT_PRIVATE_KEY },
     });
 
     // 7. On-chain settlement

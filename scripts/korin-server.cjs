@@ -408,6 +408,20 @@ const ACTIONS = {
       testsFailed: ci.testsFailed,
       ciLog: ci.log,
       settlement,
+      // The UI reads these names.
+      workflowHashPinned: state.pinned ? state.pinned.workflowHash : null,
+      commitHash: commit.sha,
+      verdict: settlement?.ok ? 'RELEASE_PAYMENT' : 'REFUSE_PAYMENT',
+      decisionReason: settlement?.ok
+        ? `Workflow hash matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${commit.sha.slice(0, 12)}.`
+        : settlement?.error || 'Payment refused by the escrow contract.',
+      receipt: settlement?.ok
+        ? {
+            receiptHash: settlement.txHash,
+            decision: 'RELEASE_PAYMENT',
+            blockNumber: settlement.blockNumber,
+          }
+        : null,
     }
   },
 
@@ -493,8 +507,10 @@ async function readState() {
   const { ethers } = require('ethers')
   const blockNumber = await state.provider.getBlockNumber()
   let job = null
+  let receipt = null
   if (state.jobId) {
     const j = await state.escrow.getJob(state.jobId)
+    const statusLabel = ['FUNDED', 'SUBMITTED', 'RELEASED', 'REFUNDED'][Number(j.status)]
     job = {
       id: Number(j.id),
       employer: j.employer,
@@ -505,8 +521,28 @@ async function readState() {
       baseCommit: bytes32ToSha(j.baseCommit),
       commitHash: bytes32ToSha(j.commitHash),
       prUrl: j.prUrl,
-      status: Number(j.status), // 0 Funded 1 Submitted 2 Released 3 Refunded
-      statusLabel: ['FUNDED', 'SUBMITTED', 'RELEASED', 'REFUNDED'][Number(j.status)],
+      // The UI compares against 'released' / 'refunded' / 'funded'.
+      status: statusLabel.toLowerCase(),
+      statusCode: Number(j.status), // 0 Funded 1 Submitted 2 Released 3 Refunded
+      statusLabel,
+      repository: 'HillaryIkhais/CRUX',
+      githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/412',
+      acceptanceTests: state.pinned ? state.pinned.acceptanceTests : '',
+      trustedWorkflow: state.pinned
+        ? {
+            workflowId: state.pinned.workflowId,
+            workflowHash: state.pinned.workflowHash,
+            baseCommit: state.pinned.baseCommit,
+            createdAt: state.pinned.createdAt,
+          }
+        : null,
+      commits: listCommits(),
+    }
+    if (Number(j.status) === 2 || Number(j.status) === 3) {
+      receipt = {
+        receiptHash: state.settlementTxHash || null,
+        decision: Number(j.status) === 2 ? 'RELEASE_PAYMENT' : 'REFUND_PAYMENT',
+      }
     }
   }
   const agentBalance = await state.provider.getBalance(state.addresses.agent)
@@ -520,6 +556,7 @@ async function readState() {
     ),
     job,
     pinned: state.pinned,
+    receipt,
     agentBalance: ethers.formatEther(agentBalance),
     employerBalance: ethers.formatEther(employerBalance),
     commits: listCommits(),
@@ -561,6 +598,37 @@ const server = http.createServer(async (req, res) => {
     const html = fs.readFileSync(UI_FILE, 'utf8')
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     return res.end(html)
+  }
+
+  // Static assets the page imports (/src/main.js, /src/style.css, fonts).
+  // Without these the page renders as static HTML and no button works.
+  if (url.pathname.startsWith('/src/') || url.pathname.startsWith('/assets/')) {
+    const rel = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+    const file = path.resolve(ROOT, rel)
+    if (!file.startsWith(path.resolve(ROOT) + path.sep)) {
+      return json(res, 403, { error: 'forbidden' })
+    }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      return json(res, 404, { error: 'not found' })
+    }
+    const ext = path.extname(file).toLowerCase()
+    const types = {
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+    }
+    res.writeHead(200, {
+      'content-type': types[ext] || 'application/octet-stream',
+      'cache-control': 'no-store',
+    })
+    return res.end(fs.readFileSync(file))
   }
 
   if (url.pathname === '/api/state') {

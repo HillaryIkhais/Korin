@@ -348,9 +348,10 @@ export async function buildAcceptanceReceipt(ciResult, job, evaluator) {
   }
 
   const canonical = JSON.stringify(receiptPayload, Object.keys(receiptPayload).sort())
-  const signature = evaluator?.signer
-    ? await signReceipt(canonical, evaluator.signer)
-    : '0x' + '0'.repeat(128)
+  if (!evaluator?.signer?.privateKey) {
+    throw new Error('SIGN_ERROR: evaluator private key not configured; cannot sign receipt')
+  }
+  const signature = await signReceipt(canonical, evaluator.signer)
 
   return {
     ...receiptPayload,

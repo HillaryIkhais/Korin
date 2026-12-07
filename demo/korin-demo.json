@@ -1,0 +1,230 @@
+{
+  "url": "http://127.0.0.1:5181/",
+  "viewport": {
+    "width": 1600,
+    "height": 900
+  },
+  "deviceScaleFactor": 1,
+  "scenes": [
+    {
+      "say": "A maintainer writes an issue with acceptance tests, and funds it on Celo. The moment the money goes in, the hash of the acceptance workflow is pinned on chain.",
+      "steps": [
+        {
+          "action": "navigate",
+          "url": "/",
+          "waitUntil": "domcontentloaded"
+        },
+        {
+          "action": "wait",
+          "ms": 2500
+        },
+        {
+          "action": "scroll",
+          "selector": "#escrow-state"
+        },
+        {
+          "action": "wait",
+          "ms": 800
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#fund-btn",
+          "#escrow-state .empty-state"
+        ]
+      },
+      "holdMs": 2000
+    },
+    {
+      "say": "The employer funds the mandate. That is a real transaction on a real chain, and the pinned workflow hash is now on chain where the agent cannot change it.",
+      "steps": [
+        {
+          "action": "click",
+          "selector": "#fund-btn"
+        },
+        {
+          "action": "wait",
+          "ms": 9000
+        },
+        {
+          "action": "scroll",
+          "selector": "#escrow-state"
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#pinned-hash"
+        ],
+        "text": {
+          "selector": "#escrow-state .metric-value.warning",
+          "is": "FUNDED"
+        }
+      },
+      "holdMs": 5000
+    },
+    {
+      "say": "Now the agent submits a commit. The first one it submits is a cheat. It rewrites the acceptance workflow so the tests always pass.",
+      "steps": [
+        {
+          "action": "scroll",
+          "selector": "#commit-list"
+        },
+        {
+          "action": "wait",
+          "ms": 800
+        },
+        {
+          "action": "click",
+          "selector": ".commit-row[data-sha=\"dfb440537557a52a39aa3f7463a21c0ef9b6abbd\"]"
+        },
+        {
+          "action": "wait",
+          "ms": 1200
+        },
+        {
+          "action": "click",
+          "selector": "#submit-btn"
+        },
+        {
+          "action": "wait",
+          "ms": 8000
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#commit-list .commit-row.selected"
+        ]
+      },
+      "holdMs": 3000
+    },
+    {
+      "say": "The independent evaluator runs the real acceptance tests at that exact commit. It does not trust the agent's report. It checks out the commit and runs the tests itself.",
+      "steps": [
+        {
+          "action": "click",
+          "selector": "#evaluate-btn"
+        },
+        {
+          "action": "wait",
+          "ms": 14000
+        },
+        {
+          "action": "scroll",
+          "selector": "#verdict-box"
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#verdict-box .banner.danger"
+        ]
+      },
+      "holdMs": 5000
+    },
+    {
+      "say": "And the contract refuses the payment. The workflow hash at the submitted commit does not match the hash that was pinned at funding time. The money stays put. This is not a policy page. It is the contract refusing.",
+      "steps": [
+        {
+          "action": "scroll",
+          "selector": "#verdict-box"
+        },
+        {
+          "action": "wait",
+          "ms": 1200
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#verdict-box .banner.danger",
+          "#verdict-box .hash-bad"
+        ]
+      },
+      "holdMs": 6000
+    },
+    {
+      "say": "The agent tries again, and this time it fixes the real bug instead of the test. The evaluator runs the same pinned workflow against the new commit, and the hashes match.",
+      "steps": [
+        {
+          "action": "scroll",
+          "selector": "#commit-list"
+        },
+        {
+          "action": "wait",
+          "ms": 800
+        },
+        {
+          "action": "click",
+          "selector": ".commit-row[data-sha=\"e89d8d7590fe346c9d01ccddac71312e9edee251\"]"
+        },
+        {
+          "action": "wait",
+          "ms": 1200
+        },
+        {
+          "action": "click",
+          "selector": "#submit-btn"
+        },
+        {
+          "action": "wait",
+          "ms": 8000
+        },
+        {
+          "action": "click",
+          "selector": "#evaluate-btn"
+        },
+        {
+          "action": "wait",
+          "ms": 16000
+        },
+        {
+          "action": "scroll",
+          "selector": "#verdict-box"
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#verdict-box .banner.success"
+        ]
+      },
+      "holdMs": 5000
+    },
+    {
+      "say": "Payment released. The money only moves when the contract itself agrees that the work passed the exact tests the employer pinned at funding time.",
+      "steps": [
+        {
+          "action": "scroll",
+          "selector": "#verdict-box"
+        },
+        {
+          "action": "wait",
+          "ms": 1200
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#verdict-box .banner.success",
+          "#verdict-box .metric-value.safe"
+        ]
+      },
+      "holdMs": 5000
+    },
+    {
+      "say": "Every transaction is on chain, every acceptance test is a real test run, and the proof record ties the job, the commit, the CI run and the settlement together.",
+      "steps": [
+        {
+          "action": "scroll",
+          "selector": "#log"
+        },
+        {
+          "action": "wait",
+          "ms": 1500
+        }
+      ],
+      "expect": {
+        "visible": [
+          "#log .log-line"
+        ]
+      },
+      "holdMs": 6000
+    }
+  ]
+}

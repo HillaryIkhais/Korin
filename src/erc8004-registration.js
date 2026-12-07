@@ -21,6 +21,7 @@ import {
   createWalletClient,
   http,
   parseAbi,
+  decodeEventLog,
 } from 'viem'
 import { celo } from 'viem/chains'
 
@@ -38,8 +39,9 @@ if (!ERC8004_REGISTRY_ADDRESS) {
 }
 
 const ERC8004_REGISTRY_ABI = parseAbi([
-  'function register(address agent, string calldata agentUri) external returns (uint256)',
+  'function register(string calldata agentURI) external returns (uint256)',
   'function agents(address) external view returns (uint256, bool)',
+  'event Registered(address indexed agent, uint256 indexed tokenId)',
 ])
 
 /**
@@ -131,10 +133,28 @@ export async function registerAgentOnERC8004({ walletClient, githubHandle }) {
     address: ERC8004_REGISTRY_ADDRESS,
     abi: ERC8004_REGISTRY_ABI,
     functionName: 'register',
-    args: [address, agentUri],
+    args: [agentUri],
   })
 
   const receipt = await publicClient.waitForTransactionReceipt({ hash })
+
+  // Extract agentId from the Registered event
+  let agentId = null
+  for (const log of receipt.logs) {
+    try {
+      const parsed = publicClient.decodeEventLog({
+        abi: ERC8004_REGISTRY_ABI,
+        eventName: 'Registered',
+        data: log.data,
+        topics: log.topics,
+      })
+      if (parsed.eventName === 'Registered' && parsed.args.agent.toLowerCase() === address.toLowerCase()) {
+        agentId = parsed.args.tokenId
+      }
+    } catch {
+      // Not a Registered event, skip
+    }
+  }
 
   return {
     address,
@@ -142,7 +162,7 @@ export async function registerAgentOnERC8004({ walletClient, githubHandle }) {
     chain: 'celo',
     blockNumber: receipt.blockNumber,
     registered: receipt.status === 'success',
-    agentId: BigInt(receipt.logs[0]?.topics[1] || 0),
+    agentId,
   }
 }
 

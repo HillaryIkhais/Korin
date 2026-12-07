@@ -21,10 +21,25 @@ import { ATTRIBUTION_TAG } from './attribution-tag.js'
 // Config
 // ---------------------------------------------------------------------------
 
-const API_BASE = 'http://localhost:3001/api/v1'
+// The demo server (scripts/korin-server.cjs) exposes the same action names
+// under /api, so the page works against either backend without a rebuild.
+const API_BASE = ''
+
+// The local demo stack ships a fixture repository and a local chain, so the
+// page skips the hosted-backend-only steps (GitHub fetch, Self Agent ID
+// headers). The escrow, the CI run and the settlement are all real.
+const DEMO_MODE = Boolean(
+  window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
+)
+
+// `import.meta.env` only exists under Vite. The demo server serves this
+// module directly, so read the env defensively and fall back to the
+// deployed Celo mainnet escrow.
+const VITE_ENV =
+  (typeof import.meta !== 'undefined' && import.meta.env) || {}
 
 const CONTRACT_ADDRESS =
-  import.meta.env.VITE_CONTRACT_ADDRESS ||
+  VITE_ENV.VITE_CONTRACT_ADDRESS ||
   '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4'
 
 // ---------------------------------------------------------------------------
@@ -114,15 +129,27 @@ function renderLog() {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  // /state and /act on the demo server; /api/v1/... on the full backend.
+  const url = path === '/state' || path === '/verifyReceipt'
+    ? `/api${path}`
+    : `/api/act`
+  const body = path === '/state' || path === '/verifyReceipt'
+    ? undefined
+    : JSON.stringify({ action: path.replace(/^\//, ''), ...(options.body || {}) })
+  const res = await fetch(url, {
+    method: options.method || (body ? 'POST' : 'GET'),
     headers: { 'Content-Type': 'application/json', ...options.headers },
-    ...options,
+    body,
+    ...(options.method === 'POST' ? {} : {}),
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }))
     throw new Error(err.error || `API error ${res.status}`)
   }
-  return res.json()
+  const data = await res.json()
+  // The demo server wraps results: { ok, action, ...result }.
+  if (data && data.ok === false) throw new Error(data.error || 'action failed')
+  return data
 }
 
 // ---------------------------------------------------------------------------
@@ -229,18 +256,24 @@ async function fundJob() {
   el.fundBtn.disabled = true
   toast('Reading workflow and acceptance tests, pinning hash…', 'info')
   try {
-    // Fetch workflow file and all acceptance test files at base commit
-    const fetchedWorkflow = await fetchGitHubFile(repo, workflowFile, baseCommit)
-    const acceptanceTestContents = await Promise.all(
-      tests.map(async (testPath) => {
-        try {
-          const fetched = await fetchGitHubFile(repo, testPath, baseCommit)
-          return fetched.content
-        } catch (err) {
-          return `[FILE NOT FOUND: ${testPath}]`
-        }
-      })
-    )
+    // The local demo stack already has the fixture repository checked out,
+    // so the server pins the hash itself. Fetching from GitHub only makes
+    // sense for the hosted backend.
+    let fetchedWorkflow = null
+    let acceptanceTestContents = []
+    if (!DEMO_MODE) {
+      fetchedWorkflow = await fetchGitHubFile(repo, workflowFile, baseCommit)
+      acceptanceTestContents = await Promise.all(
+        tests.map(async (testPath) => {
+          try {
+            const fetched = await fetchGitHubFile(repo, testPath, baseCommit)
+            return fetched.content
+          } catch (err) {
+            return `[FILE NOT FOUND: ${testPath}]`
+          }
+        })
+      )
+    }
     const result = await api('/fundJob', {
       method: 'POST',
       body: JSON.stringify({
@@ -293,7 +326,7 @@ async function submitCommit() {
   el.submitBtn.disabled = true
   try {
     const agentAddress = el.agentAddress.value.trim()
-    if (!agentAddress) {
+    if (!agentAddress && !DEMO_MODE) {
       toast('Enter agent wallet address', 'error')
       return
     }
@@ -325,7 +358,9 @@ async function evaluate() {
   const timestamp = el.selfTimestamp.value.trim()
   const agentKey = el.selfAgentKey.value.trim()
 
-  if (!signature || !timestamp || !agentKey) {
+  // The hosted backend authenticates the evaluator with a Self Agent ID
+  // signature. The local stack runs the same evaluator key server-side.
+  if (!DEMO_MODE && (!signature || !timestamp || !agentKey)) {
     toast('Provide Self Agent ID signature, timestamp, and agent key', 'error')
     return
   }
@@ -333,14 +368,17 @@ async function evaluate() {
   el.evaluateBtn.disabled = true
   toast('Running independent CI…', 'info')
   try {
+    const headers = DEMO_MODE
+      ? {}
+      : {
+          'x-self-signature': signature,
+          'x-self-timestamp': timestamp,
+          'x-self-agent-key': agentKey,
+        }
     const result = await api('/evaluate', {
       method: 'POST',
-      headers: {
-        'x-self-signature': signature,
-        'x-self-timestamp': timestamp,
-        'x-self-agent-key': agentKey,
-      },
-      body: JSON.stringify({}),
+      headers,
+      body: JSON.stringify({ commitSha: state.selectedCommit }),
     })
 
     state.receipt = result.receipt
