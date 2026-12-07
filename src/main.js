@@ -128,6 +128,31 @@ function renderLog() {
   el.log.scrollTop = el.log.scrollHeight
 }
 
+/** Pull the authoritative state from the server and re-render. */
+async function refreshState() {
+  const s = await api('/state')
+  if (s.job) {
+    state.job = s.job
+    state.trustedWorkflow = s.job.trustedWorkflow || s.trustedWorkflow
+    state.receipt = s.receipt || state.receipt
+    renderEscrow()
+    renderCommits()
+    renderReceipt()
+  }
+  // The server keeps the authoritative event log; mirror it into the
+  // page's log so the proof trail is visible after a reload.
+  if (Array.isArray(s.log) && s.log.length) {
+    const entries = s.log.map((e) => ({
+      kind: e.kind || 'tx',
+      line: e.line,
+      ts: e.ts || Date.now(),
+    }))
+    localStorage.setItem('korin-log', JSON.stringify(entries))
+    renderLog()
+  }
+  return s
+}
+
 async function api(path, options = {}) {
   // /state and /act on the demo server; /api/v1/... on the full backend.
   const url = path === '/state' || path === '/verifyReceipt'
