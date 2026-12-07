@@ -4,3 +4,13 @@ demo/repo/.git
 demo/repo/node_modules
 demo/recording/.source
 .env
+demo/recording/*.png
+demo/recording/look/
+demo/recording-new/.source/
+demo/recording-new/*.png
+demo/recording/.voice-*/
+demo/recording/voice-en.wav
+demo/recording/narration.en.m4a
+demo/recording/music*.m4a
+demo/recording/music.mp3
+demo/recording/recording.voiceover.mp4
