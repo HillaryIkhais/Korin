@@ -137,6 +137,10 @@
             <label>Employer</label>
             <input id="employer" class="mono" value="0xMaintainer" />
           </div>
+          <div class="form-group">
+            <label>Agent wallet address (0x…)</label>
+            <input id="agent-address" class="mono" placeholder="who receives the payment when the work passes" />
+          </div>
           <div class="form-group" style="grid-column: span 2;">
             <label>Acceptance tests (one per line) — pinned at funding time</label>
             <textarea id="acceptanceTests" rows="3">Build must pass
@@ -170,23 +174,6 @@ API changes are reproduced</textarea>
           Two codes are attached in every transaction: the tag issued at hackathon enrollment and the
           code derived from this repository. ERC-8021 encodes both in one suffix, so the verifier can
           credit either. Untagged transactions are never credited — there is no backfill.
-        </p>
-      </div>
-    </section>
-
-    <section>
-      <h2 class="section-title"><span class="icon">🆔</span>Self Agent ID — verified agent gate</h2>
-      <div class="card">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <input id="self-signature" type="text" placeholder="Self Agent ID signature (hex)" class="mono" style="flex:1;min-width:240px" />
-          <input id="self-timestamp" type="text" placeholder="Timestamp (ms)" class="mono" style="flex:1;min-width:120px" />
-          <input id="self-agent-key" type="text" placeholder="Agent public key (hex)" class="mono" style="flex:1;min-width:200px" />
-          <input id="agent-address" type="text" placeholder="Agent wallet address (0x…)" class="mono" style="flex:1;min-width:220px" />
-        </div>
-        <div id="self-status" style="margin-top:10px"></div>
-        <p class="tiny muted" style="margin-top:6px">
-          Only agents holding a valid Self Agent ID may submit work for paid verification.
-          Provide your Self Agent ID signature, timestamp, and agent public key before clicking "Run CI."
         </p>
       </div>
     </section>
