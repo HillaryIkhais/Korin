@@ -12,9 +12,9 @@ from a run that can be repeated with the commands in this file.
 | --- | --- |
 | Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, 130.9s, h264 + aac |
 | Caption sidecar | `demo/korin-film.srt` — exact narration timings (12 cues) |
-| Raw screencast take | `demo/recording-new/.source/recording-new.webm` — 134s, unedited |
-| Driver report | `demo/recording-new/demo-report.json` — **9 / 9 assertions passed** |
-| Scene timeline | `demo/recording-new/timeline.json` — every scene with its timestamps |
+| Raw screencast take | `demo/recording-final/.source/recording-final.webm` — 135s, unedited (git-ignored: 16MB) |
+| Driver report | `demo/recording-final/demo-report.json` — **9 / 9 assertions passed** |
+| Scene timeline | `demo/recording-final/timeline.json` — every scene with its timestamps |
 
 How it was made:
 
@@ -101,7 +101,7 @@ DEMO_PORT=5181 node scripts/korin-server.cjs
 
 # record the same flow the film uses
 node ~/.config/opencode/skills/record-verified-demo/scripts/driver.mjs \
-  demo/korin-demo.json --out demo/recording-new
+  demo/korin-demo.json --out demo/recording-final
 # -> record: PASS — 9 assertions
 ```
 
