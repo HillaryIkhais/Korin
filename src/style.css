@@ -49,10 +49,19 @@ header {
 }
 
 .logo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-weight: 700;
   font-size: 18px;
   letter-spacing: -0.5px;
   color: var(--accent);
+}
+
+.logo-mark {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
 }
 
 .logo span {

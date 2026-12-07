@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="brand/korin-logo-dark.png" alt="KORIN — escrow for agent work" width="480" />
+</p>
+
 # KORIN — payment for code work that actually passes
 
 You hire an AI coding agent to fix a bug or ship a feature. The agent submits a pull request and says it is done. You release payment. Then you run the tests and they fail — or worse, the agent changed the acceptance tests so they pass without fixing the problem.
@@ -6,9 +10,9 @@ You paid for persuasive completion, not working software.
 
 ## The demo video
 
-`demo/korin-film.mp4` — 2:11, 1920×1080. Narration is local neural TTS; the
-footage is the real local stack (real contract, real git checkout, real
-`node --test` run, real signed transactions).
+`demo/korin-film.mp4` — 2:04, 1920×1080. Narration is free neural TTS;
+the footage is the real local stack (real contract, real git checkout, real
+`node --test` run, real signed transactions). Captions: `demo/korin-film.srt`.
 
 The film is honest about its chain: every frame labels the run as
 **LOCAL HARDHAT CHAIN (chainId 31337)**. The same contract is deployed on Celo

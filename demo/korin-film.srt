@@ -1,47 +1,124 @@
 1
-00:00:01,000 --> 00:00:06,375
-An AI agent writes the code. You pay it when the work is done.
+00:00:01,080 --> 00:00:03,802
+An AI agent writes the code.
 
 2
-00:00:07,075 --> 00:00:13,450
-But the agent also writes the tests. The tests that decide whether the work is done.
+00:00:03,802 --> 00:00:06,883
+You pay it when the work is done.
 
 3
-00:00:14,150 --> 00:00:16,550
-So who checks the exam?
+00:00:07,844 --> 00:00:11,019
+But the agent also writes the tests.
 
 4
-00:00:19,950 --> 00:00:28,075
-KORIN. Escrow for agent work. The exam is pinned before the money moves.
+00:00:11,019 --> 00:00:15,097
+The tests that decide whether the work is done.
 
 5
-00:00:31,275 --> 00:00:37,625
-The employer writes the acceptance workflow. Then pins its hash in the contract.
+00:00:16,057 --> 00:00:18,321
+So who checks the exam?
 
 6
-00:00:39,225 --> 00:00:49,350
-The agent submits a commit. An independent evaluator runs that exact pinned workflow. The contract compares the hashes.
+00:00:21,981 --> 00:00:23,340
+This is KORIN.
 
 7
-00:00:52,350 --> 00:01:02,300
-On the local chain, the mandate is funded. The workflow hash is fixed on chain. Nobody can change the exam now.
+00:00:23,340 --> 00:00:25,144
+Escrow for agent work.
 
 8
-00:01:05,500 --> 00:01:12,275
-The agent's first commit is a cheat. It rewrites the workflow so every test passes.
+00:00:25,144 --> 00:00:28,718
+The exam is pinned before the money moves.
 
 9
-00:01:15,875 --> 00:01:24,400
-The evaluator runs it anyway. The hash does not match. The contract refuses the payment.
+00:00:32,178 --> 00:00:34,894
+The employer writes the acceptance workflow.
 
 10
-00:01:28,400 --> 00:01:36,700
-So the agent fixes the real bug. The same pinned workflow. This time, the hashes match.
+00:00:34,894 --> 00:00:38,088
+Then pins its hash in the contract.
 
 11
-00:01:39,700 --> 00:01:48,175
-The escrow releases. Not because the agent said so. Because the contract checked.
+00:00:39,948 --> 00:00:42,252
+The agent submits a commit.
 
 12
-00:01:52,175 --> 00:02:01,800
-Real commits. Real tests. Real signed transactions. On a local chain, labelled as one.
+00:00:42,252 --> 00:00:45,879
+An independent evaluator runs that exact pinned workflow.
+
+13
+00:00:45,879 --> 00:00:48,155
+The contract compares the hashes.
+
+14
+00:00:51,415 --> 00:00:55,039
+On the local chain, the mandate is funded.
+
+15
+00:00:55,039 --> 00:00:58,228
+The workflow hash is fixed on chain.
+
+16
+00:00:58,227 --> 00:01:00,918
+Nobody can change the exam now.
+
+17
+00:01:04,379 --> 00:01:07,561
+The agent's first commit is a cheat.
+
+18
+00:01:07,561 --> 00:01:11,194
+It rewrites the workflow so every test passes.
+
+19
+00:01:15,054 --> 00:01:17,311
+The evaluator runs it anyway.
+
+20
+00:01:17,311 --> 00:01:19,579
+The hash does not match.
+
+21
+00:01:19,580 --> 00:01:21,844
+The contract refuses the payment.
+
+22
+00:01:26,103 --> 00:01:29,296
+So the agent fixes the real bug.
+
+23
+00:01:29,296 --> 00:01:31,099
+The same pinned workflow.
+
+24
+00:01:31,100 --> 00:01:33,360
+This time, the hashes match.
+
+25
+00:01:36,620 --> 00:01:37,998
+The escrow releases.
+
+26
+00:01:37,998 --> 00:01:40,715
+Not because the agent said so.
+
+27
+00:01:40,714 --> 00:01:42,525
+Because the contract checked.
+
+28
+00:01:46,820 --> 00:01:47,742
+Real commits.
+
+29
+00:01:47,742 --> 00:01:48,667
+Real tests.
+
+30
+00:01:48,667 --> 00:01:50,073
+Real signed transactions.
+
+31
+00:01:50,073 --> 00:01:53,259
+On a local chain, labelled as one.
+

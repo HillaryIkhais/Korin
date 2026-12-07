@@ -10,8 +10,8 @@ from a run that can be repeated with the commands in this file.
 
 | Asset | Path |
 | --- | --- |
-| Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, 130.9s, h264 + aac |
-| Caption sidecar | `demo/korin-film.srt` — exact narration timings (12 cues) |
+| Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, ~124s, h264 + aac |
+| Caption sidecar | `demo/korin-film.srt` — exact narration timings (31 per-sentence cues) |
 | Raw screencast take | `demo/recording-final/.source/recording-final.webm` — 135s, unedited (git-ignored: 16MB) |
 | Driver report | `demo/recording-final/demo-report.json` — **9 / 9 assertions passed** |
 | Scene timeline | `demo/recording-final/timeline.json` — every scene with its timestamps |
@@ -23,9 +23,13 @@ How it was made:
   contract, a real git worktree checkout per commit, a real `node --test`
   acceptance run, and real signed transactions with real hashes and a real
   Solidity revert reason.
-* The narration is **local neural TTS** (Kokoro-82M ONNX, `bf_emma`, 0.72×
-  speed, 0.30s pause between sentences) — no macOS `say`, no espeak-ng, no
-  hosted voice API. Sources: `gapline/film/scripts/korin-voice.py`.
+* The narration is **free neural TTS** (Microsoft's Edge read-aloud voice
+  `en-US-GuyNeural`, rendered once, sentence by sentence; pace normalized to
+  ~132 words per minute; 0.34s pause between sentences; free, no paid voice
+  API, no macOS `say`, no espeak-ng; not a robotic formant voice). Source:
+  `gapline/film/scripts/korin-voice-edge.py`. Captions in
+  `demo/korin-film.srt` are generated from the rendered audio, one cue per
+  sentence, and are exact.
 * The music bed is mixed **under** the voice at 0.085 gain with a fade in and
   out; every structural event has one short sound cue.
 * The film is built with Remotion (`gapline/film/src/korin/`); the scene clock

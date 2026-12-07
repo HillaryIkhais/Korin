@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="KORIN">
+  <rect x="72.500" y="20.591" width="13" height="13" fill="currentColor"/>
+  <rect x="86.409" y="34.500" width="13" height="13" fill="currentColor"/>
+  <rect x="91.500" y="53.500" width="13" height="13" fill="currentColor"/>
+  <rect x="86.409" y="72.500" width="13" height="13" fill="currentColor"/>
+  <rect x="72.500" y="86.409" width="13" height="13" fill="currentColor"/>
+  <rect x="53.500" y="91.500" width="13" height="13" fill="currentColor"/>
+  <rect x="34.500" y="86.409" width="13" height="13" fill="currentColor"/>
+  <rect x="20.591" y="72.500" width="13" height="13" fill="currentColor"/>
+  <rect x="15.500" y="53.500" width="13" height="13" fill="currentColor"/>
+  <rect x="20.591" y="34.500" width="13" height="13" fill="currentColor"/>
+  <rect x="34.500" y="20.591" width="13" height="13" fill="currentColor"/>
+  <rect x="53.000" y="15.000" width="14" height="14" fill="currentColor" transform="rotate(45 60.000 22.000)"/>
+</svg>
