@@ -23,6 +23,7 @@ import {
   http,
   getContract,
   parseEther,
+  getAddress,
 } from 'viem';
 import { withAttribution } from '@celo/attribution-tags';
 import {
@@ -59,8 +60,7 @@ const CONTRACT_ADDRESS =
   process.env.CONTRACT_ADDRESS ||
   '0x30457fbcbb1a7023a540d48d93c6a6101b468ba4';
 
-const SELLER_PAY_TO = process.env.SELLER_PAY_TO ||
-  '0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A';
+const SELLER_PAY_TO = getAddress(process.env.SELLER_PAY_TO || '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e');
 const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY;
 const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY;
 
