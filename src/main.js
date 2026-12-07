@@ -77,6 +77,12 @@ const el = {
   log: $('log'),
   pinnedHash: $('pinned-hash'),
   agentAddress: $('agent-address'),
+  // Agent Vault
+  agentVaultStatus: $('agent-vault-status'),
+  agentVaultConnect: $('agent-vault-connect'),
+  agentVaultCatalog: $('agent-vault-catalog'),
+  agentVaultPay: $('agent-vault-pay'),
+  agentVaultResult: $('agent-vault-result'),
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +462,118 @@ async function evaluate() {
     el.evaluateBtn.disabled = false
   }
 }
+
+// ============================================================================
+// Agent Vault Integration
+// ============================================================================
+
+let agentVaultAccessToken = null
+
+el.agentVaultConnect.addEventListener('click', async () => {
+  const clientId = 'korin-agent'
+  const redirectUri = 'http://localhost:3001/callback'
+  const scope = 'openid profile email'
+  const state = 'korin-agent-vault-auth'
+
+  const authUrl = `https://auth.agentvault.io/oauth2/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(scope)}&state=${state}`
+
+  const authWindow = window.open(authUrl, '_blank', 'width=500,height=600')
+
+  const messageHandler = async (event) => {
+    if (event.origin === window.location.origin && event.data.type === 'agentvault-callback') {
+      const code = event.data.code
+      window.removeEventListener('message', messageHandler)
+
+      try {
+        const tokenResp = await fetch('https://auth.agentvault.io/oauth2/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            code: code,
+            client_id: clientId,
+            redirect_uri: redirectUri,
+          }),
+        })
+
+        const tokenData = await tokenResp.json()
+        agentVaultAccessToken = tokenData.access_token
+
+        el.agentVaultStatus.textContent = 'Connected'
+        el.agentVaultConnect.textContent = 'Connected'
+        el.agentVaultConnect.disabled = true
+        el.agentVaultCatalog.style.display = 'block'
+
+        // Get token catalog
+        const catalogResp = await fetch('https://mcp.agentvault.io/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json, text/event-stream',
+            'Authorization': `Bearer ${agentVaultAccessToken}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'get_token_catalog', arguments: {} },
+          }),
+        })
+
+        const catalogBody = await catalogResp.text()
+        const catalogData = JSON.parse(catalogBody)
+        console.log('Token catalog:', catalogData)
+
+        el.agentVaultCatalog.innerHTML = `<pre>${JSON.stringify(catalogData, null, 2)}</pre>`
+        el.agentVaultPay.style.display = 'inline-block'
+
+      } catch (err) {
+        console.error('Token exchange failed:', err)
+        el.agentVaultStatus.textContent = 'Auth failed'
+      }
+    }
+  }
+
+  window.addEventListener('message', messageHandler)
+})
+
+el.agentVaultPay.addEventListener('click', async () => {
+  el.agentVaultResult.textContent = 'Making x402 payment through Agent Vault...'
+
+  try {
+    const payResp = await fetch('https://mcp.agentvault.io/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json, text/event-stream',
+        'Authorization': `Bearer ${agentVaultAccessToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'buy_curl',
+          arguments: {
+            url: 'https://gateway.usebuy.ai/chainstack/celo',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', method: 'eth_blockNumber', params: [], id: 1 }),
+          },
+        },
+      }),
+    })
+
+    const payBody = await payResp.text()
+    console.log('x402 payment response:', payBody)
+
+    el.agentVaultResult.innerHTML = `<div style="color: green;">x402 payment successful via Agent Vault!<br/>Response: ${payBody}</div>`
+
+  } catch (err) {
+    console.error('x402 payment failed:', err)
+    el.agentVaultResult.innerHTML = `<div style="color: red;">x402 payment failed: ${err.message}</div>`
+  }
+})
 
 async function refundJob() {
   if (!state.job) { toast('No job', 'error'); return }

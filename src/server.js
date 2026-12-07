@@ -284,7 +284,7 @@ app.post('/api/v1/submitCommit', async (req, res) => {
     submitPR(state.job, {
       prUrl: prUrl || `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
       commitHash: commitSha,
-      agentAddress: agent,
+      agentAddress: EVALUATOR_ADDRESS,
     });
 
     state.selectedCommit = commitSha;
