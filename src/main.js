@@ -313,11 +313,12 @@ async function fundJob() {
   const issueUrl = el.issueUrl.value.trim()
   const amount = Number(el.amount.value)
   const employer = el.employer.value.trim()
+  const agent = el.agentAddress.value.trim()
   const workflowFile = el.workflowFile.value.trim()
   const tests = el.acceptanceTests.value.trim().split('\n').filter(Boolean)
   const baseCommit = el.baseCommit.value.trim()
 
-  if (!repo || !issueUrl || !amount || !employer || !workflowFile || !baseCommit) {
+  if (!repo || !issueUrl || !amount || !employer || !agent || !workflowFile || !baseCommit) {
     toast('Fill all job fields', 'error')
     return
   }
@@ -346,7 +347,7 @@ async function fundJob() {
     const result = await api('/fundJob', {
       method: 'POST',
       body: JSON.stringify({
-        repo, issueUrl, amount, employer,
+        repo, issueUrl, amount, employer, agent,
         workflowFile, acceptanceTests: tests, acceptanceTestContents, baseCommit,
       }),
     })

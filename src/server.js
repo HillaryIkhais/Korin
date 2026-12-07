@@ -163,9 +163,9 @@ app.get('/api/v1/health', (_req, res) => {
 });
 
 app.post('/api/v1/fundJob', async (req, res) => {
-  const { repo, issueUrl, amount, employer, workflowFile, acceptanceTests, acceptanceTestContents, baseCommit } = req.body;
+  const { repo, issueUrl, amount, employer, agent, workflowFile, acceptanceTests, acceptanceTestContents, baseCommit } = req.body;
 
-  if (!repo || !issueUrl || !amount || !employer || !workflowFile || !baseCommit) {
+  if (!repo || !issueUrl || !amount || !employer || !agent || !workflowFile || !baseCommit) {
     return res.status(400).json({ error: 'Missing required fields' });
   }
 
@@ -189,6 +189,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
       amount,
       token: 'CELO',
       employer,
+      agent,
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow,
       commits: [],
@@ -213,7 +214,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
         const amountWei = parseEther(String(amount)); // amount in CELO (18 decimals)
         const deadline = Math.floor(state.job.deadlineAt / 1000);
         const tx = await escrowWriter.write.fundJob(
-          state.job.employer, // agent
+          state.job.agent, // agent
           EVALUATOR_ADDRESS,  // evaluator
           amountWei,
           trustedWorkflow.workflowHash,
@@ -363,13 +364,33 @@ app.post('/api/v1/evaluate', async (req, res) => {
   }
 
   try {
-    // 2. Verify workflow integrity — fetch the workflow at the submitted commit
-    const fetched = await fetchGitHubFile(
+    // 2. Verify workflow integrity — fetch the workflow and acceptance test
+    //    files at the submitted commit and hash them together, matching the
+    //    same combination used at funding time.
+    const fetchedWorkflow = await fetchGitHubFile(
       state.job.repository,
       state.trustedWorkflow.workflowId,
       state.selectedCommit
     );
-    const observedHash = await sha256Hex(fetched.content);
+    const fetchedTests = await Promise.all(
+      state.trustedWorkflow.acceptanceTests.map(async (testPath) => {
+        try {
+          const fetched = await fetchGitHubFile(state.job.repository, testPath, state.selectedCommit);
+          return fetched.content;
+        } catch {
+          return '[FILE NOT FOUND]';
+        }
+      })
+    );
+    const allContents = [
+      { path: state.trustedWorkflow.workflowId, content: fetchedWorkflow.content },
+      ...fetchedTests.map((content, i) => ({
+        path: state.trustedWorkflow.acceptanceTests[i] || `test-${i}`,
+        content,
+      })),
+    ];
+    const combinedContent = allContents.map(({ path, content }) => `${path}\n${content}`).join('\n---\n');
+    const observedHash = await sha256Hex(combinedContent);
     const workflowTampered = observedHash !== state.trustedWorkflow.workflowHash;
 
     if (workflowTampered) {
