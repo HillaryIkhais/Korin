@@ -4,6 +4,19 @@ You hire an AI coding agent to fix a bug or ship a feature. The agent submits a 
 
 You paid for persuasive completion, not working software.
 
+## The demo video
+
+`demo/korin-film.mp4` — 2:11, 1920×1080. Narration is local neural TTS; the
+footage is the real local stack (real contract, real git checkout, real
+`node --test` run, real signed transactions).
+
+The film is honest about its chain: every frame labels the run as
+**LOCAL HARDHAT CHAIN (chainId 31337)**. The same contract is deployed on Celo
+mainnet at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`, but **no mainnet job
+has been funded**, so the video does not pretend otherwise. See
+[`EVIDENCE.md`](EVIDENCE.md) for the full local-vs-mainnet table.
+
+
 ## What is happening today
 
 A maintainer opens a GitHub issue with acceptance criteria. A coding agent produces a patch. The agent claims the work is complete, payment releases, and the maintainer later discovers the code does not meet the original requirements — or the acceptance workflow itself was altered after funding so the agent graded its own exam. Reviewing incomplete work and chasing refunds costs time and money the maintainer does not have.
@@ -26,7 +39,20 @@ When the agent submits a commit, an independent evaluator fetches the workflow a
 
 ## Why Celo
 
-Celo provides the stablecoin settlement rail for the paid job. Payment is an actual economic outcome released onchain when verification passes, or refunded to the employer when it does not.
+Celo is the settlement rail: the escrow is an onchain contract, and the
+payment is a real transfer released by that contract when verification passes
+(or refunded to the employer when it does not). The backend already speaks
+Celo mainnet — `https://forno.celo.org`, chainId 42220 — with the escrow
+contract deployed at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`, an
+x402-protected evaluation route (`eip155:42220`, Celo facilitator) and an
+ERC-8004 agent registration route against the Celo Identity Registry
+`0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`.
+
+What exists in code is not the same as what has been executed on mainnet, and
+this README does not blur the two: the recorded demo runs on a local chain and
+says so on screen. The mainnet registration, x402 payment and a funded mainnet
+job are still outstanding — see `EVIDENCE.md`, "Known gaps".
+
 
 ## How the user experiences it
 
@@ -43,11 +69,23 @@ The pinned acceptance bundle hash and the observed acceptance bundle hash are bo
 
 ## How to use it
 
-Run locally:
+Run the real demo stack locally (Hardhat chain + the deployed escrow + a real
+git worktree per evaluation):
 
 ```bash
 npm install
-npm run dev
+DEMO_PORT=5181 node scripts/korin-server.cjs
 ```
 
-Open http://localhost:5175. Fund a job, submit a commit, and run the independent evaluation. The demo repo (a CRUX QNX 8.0 build target) is included so you can run the full flow immediately: fund, submit the tampered commit, watch payment refused; submit the clean commit, watch payment released.
+Open http://127.0.0.1:5181. The banner tells you which chain you are talking
+to. Fund a job, submit the tampered commit, watch the payment refused; submit
+the clean commit, watch the payment released.
+
+The demo repository (`demo/repo`) is a stand-in for the CRUX QNX 8.0 build
+target with real executable acceptance tests and real git commits, so the
+whole flow runs immediately: fund → submit the tampered commit → payment
+refused; submit the clean commit → payment released.
+
+The Vite app (`npm run dev`) and the hosted backend (`src/server.js`) are the
+product surfaces; the demo server above is the one the video uses.
+
