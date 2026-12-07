@@ -14,3 +14,6 @@ demo/recording/narration.en.m4a
 demo/recording/music*.m4a
 demo/recording/music.mp3
 demo/recording/recording.voiceover.mp4
+demo/recording-final/.source/
+demo/recording-final/look/
+demo/recording-final/*.png
