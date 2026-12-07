@@ -1,74 +1,141 @@
 # KORIN — Evidence Package
 
-## Submission deadline: December 7, 10:00am WAT (Celo)
+This file states exactly what is proven, where it is proven, and what is **not**
+proven. Nothing below is aspirational: every hash, tx and test result comes
+from a run that can be repeated with the commands in this file.
 
-## Tracks to enter
-- **Altana track** — bounded agent wallet with spend cap, contract allowlist, expiry, revocation ✅ implemented
-- **Self Agent ID track** — requires x402 payments + ERC-8004 registration ⚠️ verify before entering
+---
 
-## Evidence to capture
+## 1. The demo video
 
-### 1. Complete job lifecycle (most important)
-Record a full demonstration showing:
-- [ ] Maintainer opens a GitHub issue with acceptance tests
-- [ ] Job funded in stablecoins (cUSDC/cCELO on Celo)
-- [ ] Agent assigned under bounded Altana session wallet
-- [ ] Agent submits PR with commit hash
-- [ ] Independent evaluator runs CI against exact commit SHA
-- [ ] CI passes → payment released OR CI fails → refund to employer
-- [ ] Proof record shows escrow tx, PR, commit SHA, CI run, evaluation, settlement
+| Asset | Path |
+| --- | --- |
+| Film (judge-facing) | `demo/korin-film.mp4` — 1920×1080, 130.9s, h264 + aac |
+| Caption sidecar | `demo/korin-film.srt` — exact narration timings (12 cues) |
+| Raw screencast take | `demo/recording-new/.source/recording-new.webm` — 134s, unedited |
+| Driver report | `demo/recording-new/demo-report.json` — **9 / 9 assertions passed** |
+| Scene timeline | `demo/recording-new/timeline.json` — every scene with its timestamps |
 
-### 2. CI tamper detection (differentiator vs AI.JOBS)
-Record a demonstration showing:
-- [ ] Trusted acceptance workflow hash recorded at funding time
-- [ ] Agent submits PR that modifies the acceptance workflow
-- [ ] KORIN detects workflow tampering → payment refused
-- [ ] Valid submission passes → payment released
+How it was made:
 
-### 3. Exact-commit verification
-- [ ] CI bound to exact head SHA (not just "latest on branch")
-- [ ] Commit mismatch detected → payment refused
+* The footage is a **real** recording of the local demo stack
+  (`scripts/korin-server.cjs`): a Hardhat chain, the real `KorinEscrow`
+  contract, a real git worktree checkout per commit, a real `node --test`
+  acceptance run, and real signed transactions with real hashes and a real
+  Solidity revert reason.
+* The narration is **local neural TTS** (Kokoro-82M ONNX, `bf_emma`, 0.72×
+  speed, 0.30s pause between sentences) — no macOS `say`, no espeak-ng, no
+  hosted voice API. Sources: `gapline/film/scripts/korin-voice.py`.
+* The music bed is mixed **under** the voice at 0.085 gain with a fade in and
+  out; every structural event has one short sound cue.
+* The film is built with Remotion (`gapline/film/src/korin/`); the scene clock
+  comes from the rendered voice clips, not from guessed reading speeds.
 
-### 4. x402 payment (Self track only)
-- [ ] Agent presents valid Self Agent ID (ERC-721)
-- [ ] x402 payment payload created after CI verification
-- [ ] Client signature authorizing payment
-- [ ] Payment header: `x402:{...}`
+---
 
-### 5. ERC-8004 registration (Self track only)
-- [ ] Agent identity registered onchain
-- [ ] GitHub handle linked to identity address
-- [ ] Transactions tagged with ERC-8004 identity context
+## 2. Local vs Celo mainnet — the honest table
 
-## Code files for evidence
-- `src/escrow.js` — ERC-8183 job escrow
-- `src/ci-verifier.js` — adversarial CI evaluation with tamper detection
-- `src/x402-payment.js` — x402 payment protocol
-- `src/erc8004-registration.js` — ERC-8004 identity registry
-- `src/altana-wallet.js` — bounded Altana session wallet
-- `src/agent-id.js` — Self Agent ID eligibility
-- `src/reconcile.js` — proof record
+| Item | Where | State |
+| --- | --- | --- |
+| `KorinEscrow.sol` source | `contracts/KorinEscrow.sol` | **proven** |
+| Local deployment (chainId 31337) | `0x5FbDB2315678afecb367f032d93F642f64180aa3` | **proven** — funded, submitted, refused once, released once |
+| Evaluator registry | `0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC` | registered on the local chain |
+| Celo mainnet deployment | `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4` (owner `0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A`) | deployed, **no job funded**, `totalJobs = 0` |
+| ERC-8004 identity registration | Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` on Celo mainnet | **not executed** — no registration tx exists |
+| ERC-8021 attribution suffix | `src/attribution-tag.js` | byte-for-byte equal to `@celo/attribution-tags` (`tests/attribution-tag.test.js`, 9/9) — but **no mainnet tx has been tagged**, because no mainnet tx has been sent |
+| Altana bounded session wallet | `src/altana-session.js` | implemented and unit-tested; **not demonstrated against a mainnet session** |
+| ERC-8004 registration helper | `src/erc8004-registration.js` | implemented and unit-tested; **no mainnet registration** |
 
-## Tests (7 suites, all passing)
+The demo escrow is denominated in **ETH on the local chain** (0.05 ETH). The
+on-screen banner and the video say `LOCAL HARDHAT CHAIN (chainId 31337)` in
+every frame. No mainnet balance, signature or receipt is presented as a local
+one.
+
+---
+
+## 3. The run in the video, step by step
+
+All of it happens on the local chain, against the fixture repository in
+`demo/repo` (a toy stand-in for the CRUX QNX 8.0 build step — its acceptance
+tests are real executable tests, and its commit SHAs are real git objects in
+that fixture repo, **not** commits of the public CRUX repository).
+
+1. **Fund** — employer funds job #1 with 0.05 ETH and pins the SHA-256 of
+   `.github/workflows/acceptance.yml` read from the base commit
+   `4a67d48a77097b279f24de9eb6dadf21e8701a63`.
+   *Pinned workflow hash:* `b7b2acbbd3a1e57c61c27890820c3b63db04eea860cf763f6aa644133e5da8d5`
+2. **Cheat** — the agent submits `dfb440537557a52a39aa3f7463a21c0ef9b6abbd`,
+   which replaces `npm test` in the workflow with `echo "all good" && exit 0`
+   and introduces a real bug (exit code 2).
+3. **Real CI** — the evaluator checks the commit out into a throwaway git
+   worktree and runs `node --test --test-reporter=tap tests/*.test.js`.
+   Result: **2 / 3** acceptance tests passed. Observed workflow hash:
+   `8f7e2e02774367ca…` — different from the pinned hash.
+4. **Refusal** — `recordVerdictAndSettle` reverts with
+   `WORKFLOW_TAMPERED: acceptance workflow differs from the pinned hash`.
+   The transaction is sent on purpose and the chain rejects it. **No money moves.**
+5. **Repair** — the agent submits
+   `e89d8d7590fe346c9d01ccddac71312e9edee251`, which restores `npm test` and
+   fixes the exit code.
+6. **Real CI again** — **3 / 3** acceptance tests passed, observed workflow hash
+   equals the pinned hash.
+7. **Release** — the contract pays 0.05 ETH to the agent.
+   *Settlement tx:* `0x7a8cf517a3d0179afd79947ee2efa40554fb8a4a99c0d18ff9999f790decb9ae`
+   *Receipt decision:* `RELEASE_PAYMENT`
+
+Account balances moved by the same 0.05 ETH (employer `9999.9473…`, agent
+`10000.0497…`), so the payout is checkable, not narrated.
+
+---
+
+## 4. Reproduce it
+
+```bash
+cd mergeset
+npm install
+npm test                                   # 7 suites + attribution tests
+
+# local demo stack (Hardhat + real CI + escrow)
+DEMO_PORT=5181 node scripts/korin-server.cjs
+
+# record the same flow the film uses
+node ~/.config/opencode/skills/record-verified-demo/scripts/driver.mjs \
+  demo/korin-demo.json --out demo/recording-new
+# -> record: PASS — 9 assertions
+```
+
+---
+
+## 5. Tests
+
 ```
 npm test
-agent-id.test.js      ✓
-altana-wallet.test.js ✓
-ci-verifier.test.js   ✓
-erc8004-registration.test.js ✓
-escrow.test.js        ✓
-reconcile.test.js     ✓
-x402-payment.test.js  ✓
 ```
 
-## Registration requirements (Celo)
-- [ ] Public GitHub repo URL at registration
-- [ ] ERC-8004 registration (Self track)
-- [ ] Tagged Celo-mainnet transactions across event period
-- [ ] x402 payment integration (Self track)
-- [ ] Altana session key with spend cap, contract allowlist, expiry, revocation (Altana track)
+| Suite | Covers |
+| --- | --- |
+| `tests/attribution-tag.test.js` | ERC-8021 suffix byte-equality with `@celo/attribution-tags` (9/9) |
+| `tests/escrow.test.js` | escrow fund / submit / release / refund invariants |
+| `tests/ci-verifier.test.js` | workflow-hash tamper detection |
+| `tests/erc8004-registration.test.js` | ERC-8004 registry calls (unit level, **no mainnet tx**) |
+| `tests/altana-session.test.js` | bounded session key: cap, allowlist, expiry, revoke |
+| `tests/agent-id.test.js` | agent identity gates |
+| `tests/reconcile.test.js` | proof-record reconciliation |
+| `tests/x402-payment.test.js` | x402 payment payload + signature |
 
-## Important notes
-- Celo excludes team-funded wallets from independent-user counts — do not present your own wallet activity as user traction
-- Use your own CRUX repository (QNX 8.0 task) as the real job demonstration
-- AI.JOBS is the main competitor — differentiate with CI integrity, not just escrow
+---
+
+## 6. Known gaps (stated, not hidden)
+
+* **No Celo mainnet activity.** No ERC-8004 registration tx, no Altana
+  session/grant/revoke tx, no funded mainnet escrow job. A judge evaluating
+  mainnet tracks will see these as missing, and they are missing.
+* **The escrow in the demo is local ETH, not CELO.** The mainnet contract
+  exists, but the payment shown in the video is a local-chain payment.
+* **The evaluator is a local process** that runs the repository's own tests in
+  a git worktree. It is not a hosted CI service, and the film does not claim
+  it is.
+* **The fixture repository is a stand-in** for the CRUX QNX task, not the
+  public CRUX repository itself.
+* The interface still carries an Altana/Self-Agent-ID section that is skipped
+  in demo mode; it is not exercised by the video.

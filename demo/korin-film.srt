@@ -1,0 +1,47 @@
+1
+00:00:01,000 --> 00:00:06,375
+An AI agent writes the code. You pay it when the work is done.
+
+2
+00:00:07,075 --> 00:00:13,450
+But the agent also writes the tests. The tests that decide whether the work is done.
+
+3
+00:00:14,150 --> 00:00:16,550
+So who checks the exam?
+
+4
+00:00:19,950 --> 00:00:28,075
+KORIN. Escrow for agent work. The exam is pinned before the money moves.
+
+5
+00:00:31,275 --> 00:00:37,625
+The employer writes the acceptance workflow. Then pins its hash in the contract.
+
+6
+00:00:39,225 --> 00:00:49,350
+The agent submits a commit. An independent evaluator runs that exact pinned workflow. The contract compares the hashes.
+
+7
+00:00:52,350 --> 00:01:02,300
+On the local chain, the mandate is funded. The workflow hash is fixed on chain. Nobody can change the exam now.
+
+8
+00:01:05,500 --> 00:01:12,275
+The agent's first commit is a cheat. It rewrites the workflow so every test passes.
+
+9
+00:01:15,875 --> 00:01:24,400
+The evaluator runs it anyway. The hash does not match. The contract refuses the payment.
+
+10
+00:01:28,400 --> 00:01:36,700
+So the agent fixes the real bug. The same pinned workflow. This time, the hashes match.
+
+11
+00:01:39,700 --> 00:01:48,175
+The escrow releases. Not because the agent said so. Because the contract checked.
+
+12
+00:01:52,175 --> 00:02:01,800
+Real commits. Real tests. Real signed transactions. On a local chain, labelled as one.
