@@ -65,7 +65,7 @@ const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY;
 const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY;
 
 const CELO_RPC = 'https://forno.celo.org';
-const CELO_USDT = process.env.CELO_USDT || '0x48065fbbe25f71c9282ddf5e1cd6d6a6101b468ba4';
+const CELO_USDT = process.env.CELO_USDT || '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e';
 
 const publicClient = createPublicClient({
   chain: celo,
