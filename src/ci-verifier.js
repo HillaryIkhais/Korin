@@ -69,6 +69,7 @@ export async function recordTrustedWorkflow(params) {
     workflowHash,
     baseCommit: params.baseCommit,
     acceptanceTests: params.acceptanceTests,
+    acceptanceTestsContent: params.acceptanceTestsContent,
     createdAt: Date.now(),
   }
 }

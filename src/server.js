@@ -28,11 +28,17 @@ import {
   getContract,
   parseEther,
 } from 'viem';
+import {
+  paymentMiddleware,
+  x402ResourceServer,
+  ExactEvmScheme,
+} from '@x402/express';
 import { celo } from 'viem/chains';
 
 import {
   createJob,
   submitPR,
+  assignAgent,
   releasePayment,
   refund,
   validateJobParams,
@@ -44,6 +50,7 @@ import {
   sha256Hex,
   fetchGitHubFile,
 } from './ci-verifier.js'
+import { registerAgentOnERC8004, isAgentRegistered } from './erc8004-registration.js'
 import { runAcceptanceTests } from './ci-runner.js'
 
 // ============================================================================
@@ -60,6 +67,7 @@ const RECEIPT_PRIVATE_KEY = process.env.RECEIPT_PRIVATE_KEY;
 const SELLER_PRIVATE_KEY = process.env.SELLER_PRIVATE_KEY;
 
 const CELO_RPC = 'https://forno.celo.org';
+const CELO_USDT = process.env.CELO_USDT || '0x48065fbbe25f71c9282ddf5e1cd6d6a6101b468ba4';
 
 const publicClient = createPublicClient({
   chain: celo,
@@ -204,7 +212,7 @@ app.get('/api/v1/health', (_req, res) => {
 });
 
 app.post('/api/v1/fundJob', async (req, res) => {
-  const { repo, issueUrl, amount, employer, workflowFile, acceptanceTests, baseCommit } = req.body;
+  const { repo, issueUrl, amount, employer, workflowFile, acceptanceTests, acceptanceTestContents, baseCommit } = req.body;
 
   if (!repo || !issueUrl || !amount || !employer || !workflowFile || !baseCommit) {
     return res.status(400).json({ error: 'Missing required fields' });
@@ -218,6 +226,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
       workflowContent: fetched.content,
       baseCommit,
       acceptanceTests: acceptanceTests || [],
+      acceptanceTestsContent: acceptanceTestContents || [],
     });
 
     state.trustedWorkflow = trustedWorkflow;
@@ -362,7 +371,17 @@ app.post('/api/v1/submitCommit', async (req, res) => {
   }
 });
 
-app.post('/api/v1/evaluate', async (req, res) => {
+app.post(
+  '/api/v1/evaluate',
+  x402ResourceServer({
+    price: '0.01', // 0.01 CELO per evaluation
+    payTo: SELLER_PAY_TO,
+    token: CELO_USDT,
+    facilitatorUrl: 'https://api.x402.celo.org',
+    network: 'eip155:42220',
+    scheme: ExactEvmScheme,
+  }),
+  async (req, res) => {
   // 1. Verify Self Agent ID
   const verification = await verifySelfAgentId(req);
   if (!verification.valid) {
@@ -532,6 +551,35 @@ app.post('/api/v1/verifyReceipt', async (req, res) => {
   try {
     const valid = await verifyReceipt(receipt);
     res.json({ valid: valid.valid, reason: valid.reason });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/v1/erc8004/register', async (req, res) => {
+  const { githubHandle } = req.body;
+  if (!walletClient) {
+    return res.status(500).json({ error: 'Server wallet not configured' });
+  }
+  if (!githubHandle) {
+    return res.status(400).json({ error: 'Missing githubHandle' });
+  }
+  try {
+    const result = await registerAgentOnERC8004({ walletClient, githubHandle });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/v1/erc8004/check', async (req, res) => {
+  const { address } = req.query;
+  if (!address) {
+    return res.status(400).json({ error: 'Missing address query param' });
+  }
+  try {
+    const result = await isAgentRegistered({ publicClient, address });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

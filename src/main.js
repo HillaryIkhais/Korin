@@ -13,7 +13,8 @@
 import {
   sha256Hex,
   verifyReceipt,
-} from './ci-verifier.js'
+  fetchGitHubFile,
+} from './crypto-utils.js'
 import { ATTRIBUTION_TAG } from './attribution-tag.js'
 
 // ---------------------------------------------------------------------------
@@ -47,9 +48,12 @@ const el = {
   submitBtn: $('submit-btn'),
   evaluateBtn: $('evaluate-btn'),
   refundBtn: $('refund-btn'),
+  verifyReceiptBtn: $('verify-receipt-btn'),
+  copyTagBtn: $('copy-tag-btn'),
   commitList: $('commit-list'),
   verdictBox: $('verdict-box'),
   receiptBox: $('receipt-box'),
+  escrowState: $('escrow-state'),
   toast: $('toast'),
   log: $('log'),
   pinnedHash: $('pinned-hash'),
@@ -77,7 +81,7 @@ const state = {
 
 function esc(s) {
   const E = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => E[c])
+  return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => E[c])
 }
 
 function toast(msg, type = 'info') {
@@ -160,7 +164,7 @@ function renderEscrow() {
   const tw = job.trustedWorkflow
   el.escrowState.innerHTML = `
     <div class="metric"><div class="metric-label">Mandate</div><div class="metric-value">#${job.id}</div></div>
-    <div class="metric"><div class="metric-label">Status</div><div class="metric-value ${job.status === 'released' ? 'safe' : job.status === 'refunded' ? 'danger' : 'warning'}">${esc(job.status.toUpperCase())}</div></div>
+    <div class="metric"><div class="metric-label">Status</div><div class="metric-value ${job.status === 'released' ? 'safe' : job.status === 'refunded' ? 'danger' : 'warning'}\">${esc(job.status.toUpperCase())}</div></div>
     <div class="metric"><div class="metric-label">Amount</div><div class="metric-value">${esc(job.amount)} CELO</div></div>
     <div class="metric" style="grid-column: span 2;"><div class="metric-label">Pinned workflow hash</div><div class="metric-value hash hash-ok">${esc(tw?.workflowHash || '—')}</div></div>
     <div class="metric" style="grid-column: span 2;"><div class="metric-label">Submitted commit</div><div class="metric-value hash">${esc(job.commitHash?.slice(0, 12) || '—')}…</div></div>
@@ -179,8 +183,8 @@ function renderVerdict(v) {
     ${banner}
     <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px;margin-bottom:12px">
       <div class="metric"><div class="metric-label">Pinned hash</div><div class="metric-value hash hash-ok">${esc(v.workflowHashPinned?.slice(0, 16) || '—')}…</div></div>
-      <div class="metric"><div class="metric-label">Observed hash</div><div class="metric-value hash ${tampered ? 'hash-bad' : 'hash-ok'}">${esc(v.workflowHashObserved?.slice(0, 16) || '—')}…</div></div>
-      <div class="metric"><div class="metric-label">Tests</div><div class="metric-value ${v.testsFailed ? 'danger' : 'safe'}">${v.testsPassed} / ${v.testsRun} passed</div></div>
+      <div class="metric"><div class="metric-label">Observed hash</div><div class="metric-value hash ${tampered ? 'hash-bad' : 'hash-ok'}\">${esc(v.workflowHashObserved?.slice(0, 16) || '—')}…</div></div>
+      <div class="metric"><div class="metric-label">Tests</div><div class="metric-value ${v.testsFailed ? 'danger' : 'safe'}\">${v.testsPassed} / ${v.testsRun} passed</div></div>
       <div class="metric"><div class="metric-label">Commit</div><div class="metric-value hash">${esc(v.commitHash.slice(0, 12))}…</div></div>
     </div>
     <div class="tiny muted">${esc(v.decisionReason || '')}</div>
@@ -194,12 +198,12 @@ function renderReceipt() {
     return
   }
   el.receiptBox.innerHTML = `
-    <div class="banner ${r.decision === 'RELEASE_PAYMENT' ? 'success' : 'warning'}">
+    <div class="banner ${r.decision === 'RELEASE_PAYMENT' ? 'success' : 'warning'}\">
       <b>Acceptance receipt</b> — ${esc(r.decision)}
     </div>
     <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px">
       <div class="metric"><div class="metric-label">Receipt hash</div><div class="metric-value hash">${esc(r.receiptHash?.slice(0, 16))}…</div></div>
-      <div class="metric"><div class="metric-label">Decision</div><div class="metric-value ${r.decision === 'RELEASE_PAYMENT' ? 'safe' : 'danger'}">${esc(r.decision)}</div></div>
+      <div class="metric"><div class="metric-label">Decision</div><div class="metric-value ${r.decision === 'RELEASE_PAYMENT' ? 'safe' : 'danger'}\">${esc(r.decision)}</div></div>
     </div>
   `
 }
@@ -250,7 +254,7 @@ async function fundJob() {
       workflowHash: result.workflowHash,
       baseCommit: result.baseCommit,
       acceptanceTests: tests,
-      acceptanceTestsContent,
+      acceptanceTestsContent: acceptanceTestContents,
       createdAt: Date.now(),
     }
     state.job = {
