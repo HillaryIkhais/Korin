@@ -1,6 +1,6 @@
 {
   "config": "korin-demo.json",
-  "mode": "record",
+  "mode": "rehearse",
   "assertions": [
     {
       "scene": 0,
@@ -48,7 +48,7 @@
       "failures": []
     }
   ],
-  "startedAt": "2026-12-07T01:54:54.926Z",
+  "startedAt": "2026-12-07T02:26:28.635Z",
   "passed": true,
-  "durationMs": 133034
+  "durationMs": 133019
 }

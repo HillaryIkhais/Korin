@@ -1,0 +1,13 @@
+{
+  "output": "/Users/ikhaisoshuare/Downloads/HOBBY/mergeset/demo/recording/recording.voiceover.mp4",
+  "raw": "/Users/ikhaisoshuare/Downloads/HOBBY/mergeset/demo/recording/.source/recording.webm",
+  "narration": "/Users/ikhaisoshuare/Downloads/HOBBY/mergeset/demo/recording/narration.en.m4a",
+  "captions": "mergeset/demo/recording/captions.en.ass",
+  "ffmpeg": "/opt/anaconda3/lib/python3.12/site-packages/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v7.1",
+  "size": "1600x900",
+  "zoom": 1.0,
+  "durationSec": "135.040000",
+  "width": 1600,
+  "height": 900,
+  "verifySheet": "/Users/ikhaisoshuare/Downloads/HOBBY/mergeset/demo/recording/verify-sheet.png"
+}

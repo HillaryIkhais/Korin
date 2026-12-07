@@ -2,7 +2,7 @@
   "name": "korin",
   "version": "0.1.0",
   "private": true,
-  "description": "KORIN — code work that only gets paid when it passes. GitHub issue escrow with acceptance tests, CI-gated payment, Altana bounded agent wallet, Self Agent ID restriction. Celo hackathon entry.",
+  "description": "KORIN — code work that only gets paid when it passes. GitHub issue escrow with acceptance tests, CI-gated payment, x402-protected evaluation. Celo hackathon entry — Agent Vault track.",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
@@ -15,14 +15,13 @@
   },
   "type": "module",
   "dependencies": {
-    "@altananetwork/sdk": "^1.2.0",
     "@celo/attribution-tags": "^0.7.0",
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
-    "@selfxyz/agent-sdk": "^0.3.1",
     "@x402/core": "^2.33.0",
     "@x402/evm": "^2.33.0",
     "@x402/express": "^2.33.0",
     "@x402/fetch": "^2.33.0",
+    "express": "^5.3.0",
     "hardhat": "^2.30.0",
     "ox": "^1.9.3",
     "viem": "^2.58.10"

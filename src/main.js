@@ -30,7 +30,7 @@ import {
 const API_BASE = ''
 
 // The local demo stack ships a fixture repository and a local chain, so the
-// page skips the hosted-backend-only steps (GitHub fetch, Self Agent ID
+// page skips the hosted-backend-only steps (GitHub fetch, evaluation)
 // headers). The escrow, the CI run and the settlement are all real.
 const DEMO_MODE = Boolean(
   window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost'
@@ -261,7 +261,7 @@ function renderEscrow() {
   el.escrowState.innerHTML = `
     <div class="metric"><div class="metric-label">Mandate</div><div class="metric-value">#${job.id}</div></div>
     <div class="metric"><div class="metric-label">Status</div><div class="metric-value ${job.status === 'released' ? 'safe' : job.status === 'refunded' ? 'danger' : 'warning'}\">${esc(job.status.toUpperCase())}</div></div>
-    <div class="metric"><div class="metric-label">Amount</div><div class="metric-value">${esc(job.amount)} CELO</div></div>
+    <div class="metric"><div class="metric-label">Escrowed · released</div><div class="metric-value ${job.status === 'released' ? 'safe' : ''}">${esc(job.releasedAmount ? `${job.releasedAmount} ETH released` : `${job.escrowedAmount} ETH`)}</div></div>
     <div class="metric" style="grid-column: span 2;"><div class="metric-label">Pinned workflow hash</div><div class="metric-value hash hash-ok">${esc(tw?.workflowHash || '—')}</div></div>
     <div class="metric" style="grid-column: span 2;"><div class="metric-label">Submitted commit</div><div class="metric-value hash">${esc(job.commitHash?.slice(0, 12) || '—')}…</div></div>
   `

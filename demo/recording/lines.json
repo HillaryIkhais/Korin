@@ -2,48 +2,48 @@
   "tag": "en",
   "lines": [
     {
-      "atMs": 281,
-      "endMs": 6785,
+      "atMs": 193,
+      "endMs": 6629,
       "text": "Here is the problem. A maintainer hires an AI coding agent. The agent writes code, and the maintainer pays. But how does the maintainer know the agent did not just rewrite the test that judges its own work?"
     },
     {
-      "atMs": 6785,
-      "endMs": 24609,
+      "atMs": 6629,
+      "endMs": 24460,
       "text": "This is the local demo chain, and the video says so. The contract is the real one, the acceptance tests are a real test run, and every transaction you are about to see is a real signed transaction. The employer writes the issue and the acceptance tests, then funds the mandate."
     },
     {
-      "atMs": 24609,
-      "endMs": 31161,
+      "atMs": 24460,
+      "endMs": 31010,
       "text": "Look at what just happened. The moment the money went in, the hash of the acceptance workflow was pinned on chain. That is the employer saying: this is the exact exam. From now on, the agent cannot change it."
     },
     {
-      "atMs": 31161,
-      "endMs": 46304,
+      "atMs": 31010,
+      "endMs": 46227,
       "text": "Now the agent submits a commit. The first one it submits is a cheat. It rewrites the acceptance workflow so the tests always pass."
     },
     {
-      "atMs": 46304,
-      "endMs": 72206,
+      "atMs": 46227,
+      "endMs": 72130,
       "text": "The independent evaluator does not trust the agent's report. It checks out the submitted commit itself and runs the acceptance tests for real."
     },
     {
-      "atMs": 72206,
-      "endMs": 79742,
+      "atMs": 72130,
+      "endMs": 79667,
       "text": "And the contract refuses the payment. The workflow hash at the submitted commit does not match the hash that was pinned at funding time. The money stays put. This is not a policy page. It is the contract refusing."
     },
     {
-      "atMs": 79742,
-      "endMs": 118965,
+      "atMs": 79667,
+      "endMs": 118932,
       "text": "The agent tries again, and this time it fixes the real bug instead of the test. The evaluator runs the same pinned workflow against the new commit, and the hashes match."
     },
     {
-      "atMs": 118965,
-      "endMs": 125507,
+      "atMs": 118932,
+      "endMs": 125474,
       "text": "Payment released. The money only moves when the contract itself agrees that the work passed the exact tests the employer pinned at funding time."
     },
     {
-      "atMs": 125507,
-      "endMs": 133034,
+      "atMs": 125474,
+      "endMs": 133019,
       "text": "Every transaction is on chain, every acceptance test is a real test run, and the proof trail ties the job, the commit, the CI run and the settlement together."
     }
   ]

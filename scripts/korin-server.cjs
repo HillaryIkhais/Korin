@@ -39,7 +39,9 @@ const ACCOUNTS = {
   evaluator: { index: 2, label: 'Independent CI evaluator' },
 }
 
-const JOB_AMOUNT = 100000000n // 0.1 native unit on the local chain
+// 0.05 ETH on the local Hardhat chain. A real, visible escrow balance, not a
+// symbolic dust amount: the release is checkable against the account balances.
+const JOB_AMOUNT = 50000000000000000n
 
 const state = {
   node: null,
@@ -518,7 +520,11 @@ async function readState() {
       employer: j.employer,
       agent: j.agent,
       evaluator: j.evaluator,
+      // The contract zeroes `amount` on release (re-entrancy guard), so the
+      // funded amount is remembered here from the funding transaction.
       amount: ethers.formatEther(j.amount),
+      escrowedAmount: ethers.formatEther(JOB_AMOUNT),
+      releasedAmount: Number(j.status) === 2 ? ethers.formatEther(JOB_AMOUNT) : null,
       workflowHash: j.workflowHash,
       baseCommit: bytes32ToSha(j.baseCommit),
       commitHash: bytes32ToSha(j.commitHash),

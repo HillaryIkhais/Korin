@@ -6,8 +6,8 @@
  *
  * Flow:
  *   1. Maintainer funds a job and pins the acceptance workflow hash.
- *   2. Agent submits a commit (with Self Agent ID signature).
- *   3. KORIN verifies the Agent ID.
+ *   2. Agent submits a commit.
+ *   3. KORIN verifies the agent's payment via x402.
  *   4. KORIN runs the acceptance tests in an isolated git worktree.
  *   5. KORIN issues a cryptographically signed acceptance receipt.
  *
@@ -28,8 +28,9 @@ import { withAttribution } from '@celo/attribution-tags';
 import {
   paymentMiddleware,
   x402ResourceServer,
-  ExactEvmScheme,
 } from '@x402/express';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { celo } from 'viem/chains';
 
 import {
@@ -119,7 +120,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-// express.json() with raw-body capture for Self Agent ID verification.
+// express.json() with raw-body capture for x402 payment verification.
 // The verify callback captures the raw request body before JSON parsing,
 // so req.rawBody is available during request processing (not after res.end()).
 app.use(express.json({
@@ -127,13 +128,6 @@ app.use(express.json({
     req.rawBody = buf.toString();
   },
 }));
-
-// Self Agent ID verifier
-const selfVerifier = new SelfAgentVerifier({
-  network: 'mainnet',
-  chainId: CHAIN_IDS.mainnet,
-  register: false,
-});
 
 // ============================================================================
 // Logging
@@ -328,17 +322,41 @@ app.post('/api/v1/submitCommit', async (req, res) => {
   }
 });
 
-app.post(
-  '/api/v1/evaluate',
-  x402ResourceServer({
-    price: '0.01', // 0.01 CELO per evaluation
-    payTo: SELLER_PAY_TO,
-    token: CELO_USDT,
-    facilitatorUrl: 'https://api.x402.celo.org',
-    network: 'eip155:42220',
-    scheme: ExactEvmScheme,
-  }),
-  async (req, res) => {
+// x402-protected evaluation route (Celo mainnet)
+const facilitator = new HTTPFacilitatorClient({
+  url: 'https://api.x402.celo.org',
+  createAuthHeaders: async () => {
+    const headers = {};
+    if (process.env.X402_API_KEY) {
+      headers['X-API-Key'] = process.env.X402_API_KEY;
+    }
+    return { verify: headers, settle: headers, supported: headers };
+  },
+});
+
+const x402Server = new x402ResourceServer(facilitator);
+x402Server.register('eip155:42220', new ExactEvmScheme());
+
+const EVALUATE_ROUTES = {
+  '/api/v1/evaluate': {
+    accepts: [{
+      scheme: 'exact',
+      payTo: SELLER_PAY_TO,
+      price: {
+        amount: '10000', // $0.01 USDC (6 decimals)
+        asset: '0xcebA9300f2b948710d2653dD7B07f33A8B32118C', // USDC on Celo mainnet
+        extra: { name: 'USDC', version: '2' }, // EIP-712 domain
+      },
+      network: 'eip155:42220',
+    }],
+    resource: 'KORIN acceptance evaluation',
+    description: 'Independent acceptance verification for paid AI coding work',
+  },
+};
+
+app.use(paymentMiddleware(EVALUATE_ROUTES, x402Server));
+
+app.post('/api/v1/evaluate', async (req, res) => {
   // 1. Validate preconditions
   if (!state.selectedCommit || !state.job || !state.trustedWorkflow) {
     return res.status(400).json({ error: 'Fund a job and submit a commit first' });
