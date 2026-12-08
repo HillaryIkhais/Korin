@@ -298,7 +298,7 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
     testsPassed,
     testsFailed,
     failures,
-    ciLogUrl: ciRun?.url || `https://github.com/${job.repository}/actions/runs/verify-${commitSha.slice(0, 12)}`,
+    ciLogUrl: ciRun?.url || null, // never fabricate a hosted CI link; local logs live in acceptance-run artifacts
     evaluatedAt: Date.now(),
     decision,
     decisionReason,

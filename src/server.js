@@ -50,6 +50,7 @@ import {
   fetchGitHubFile,
 } from './ci-verifier.js'
 import { registerAgentOnERC8004, isAgentRegistered } from './erc8004-registration.js'
+import { toBytes32Hex } from './bytes32.js';
 import { runAcceptanceTests } from './ci-runner.js'
 import { randomBytes } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -94,6 +95,8 @@ const EVALUATOR_ADDRESS = walletClient
 
 // Escrow contract ABI
 const KORIN_ESCROW_ABI = [
+  'event JobFunded(uint256 indexed jobId, address indexed employer, address indexed agent, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline)',
+  'event PaymentReleased(uint256 indexed jobId, address indexed agent, uint256 amount, bytes32 commitHash)',
   'function fundJob(address agent, address evaluator, uint256 amount, bytes32 workflowHash, bytes32 baseCommit, uint64 deadline) external payable returns (uint256 jobId)',
   'function submitCommit(uint256 jobId, bytes32 commitHash, string calldata prUrl) external',
   'function recordVerdictAndSettle(uint256 jobId, bytes32 workflowHashObserved, uint256 testsPassed, uint256 testsRun) external',
@@ -410,8 +413,8 @@ app.post('/api/v1/fundJob', async (req, res) => {
       repository: repo,
       amount,
       token: 'CELO',
-      employer,
-      agent, // agent from request body
+      employer: getAddress(employer), // employer address (must match the server's escrow owner onchain)
+      agent: getAddress(agent), // agent from request body
       deadlineAt: Date.now() + 7 * 86400000,
       trustedWorkflow,
       commits: [],
@@ -427,7 +430,8 @@ app.post('/api/v1/fundJob', async (req, res) => {
           const isEval = await escrowWriter.read.isEvaluator([EVALUATOR_ADDRESS]);
           if (!isEval) {
             const regTx = await escrowWriter.write.registerEvaluator([EVALUATOR_ADDRESS]);
-            await publicClient.waitForTransactionReceipt({ hash: regTx });
+            const regReceipt = await publicClient.waitForTransactionReceipt({ hash: regTx });
+            if (regReceipt.status === 'reverted') throw new Error('registerEvaluator transaction reverted');
             evaluatorRegistered = true;
             log('tx', 'Evaluator registered on-chain');
           }
@@ -436,28 +440,28 @@ app.post('/api/v1/fundJob', async (req, res) => {
         const amountWei = parseEther(String(amount)); // amount in CELO (18 decimals)
         const deadline = Math.floor(state.job.deadlineAt / 1000);
         const tx = await escrowWriter.write.fundJob(
-          state.job.agent, // agent
+          getAddress(agent), // agent from request body (not local in-memory state)
           EVALUATOR_ADDRESS,  // evaluator
           amountWei,
           trustedWorkflow.workflowHash,
-          baseCommit,
+          toBytes32Hex(baseCommit, 'baseCommit'),
           deadline,
           { value: amountWei }, // attach native CELO — contract requires msg.value == amount
         );
         const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+        if (receipt.status === 'reverted') throw new Error('fundJob transaction reverted');
 
-        // Extract jobId from the FundJob event
+        // Extract jobId from the contract's actual JobFunded event.
+        // No block-number fallback: a wrong job id must never be fabricated.
         const fundEvent = receipt.logs.find((l) => {
           try {
             const parsed = escrowWriter.formatEventLog(l);
-            return parsed.eventName === 'FundJob';
+            return parsed.eventName === 'JobFunded';
           } catch { return false; }
         });
-        if (fundEvent) {
-          onchainJobId = fundEvent.args.jobId.toString();
-        } else {
-          onchainJobId = receipt.blockNumber.toString();
-        }
+        if (!fundEvent) throw new Error('JobFunded event not found in fundJob receipt');
+        onchainJobId = fundEvent.args.jobId.toString();
+        state.job.onchainJobId = onchainJobId;
         log('tx', `Escrow funded on-chain · job ${onchainJobId} · tx ${tx.slice(0, 16)}…`);
       } catch (err) {
         fundingError = err.message;
@@ -482,7 +486,7 @@ app.post('/api/v1/fundJob', async (req, res) => {
 });
 
 app.post('/api/v1/submitCommit', async (req, res) => {
-  const { commitSha, prUrl, agent } = req.body;
+  let { commitSha, prUrl, agent } = req.body;
 
   if (!state.job) {
     return res.status(400).json({ error: 'No active job. Fund a job first.' });
@@ -497,35 +501,66 @@ app.post('/api/v1/submitCommit', async (req, res) => {
   }
 
   try {
+    agent = getAddress(agent);
     // Assign the agent before submitting (job starts as 'open' with no agent)
     const assignResult = assignAgent(state.job, agent);
     if (!assignResult.ok) {
       return res.status(400).json({ error: assignResult.reason });
     }
 
-    submitPR(state.job, {
-      prUrl: prUrl || `https://github.com/${state.job.repository}/pull/${Math.floor(Math.random() * 9999)}`,
+    const submitResult = submitPR(state.job, {
+      prUrl: prUrl || '', // never fabricate a pull-request link
       commitHash: commitSha,
       agentAddress: agent,
     });
+    if (!submitResult.ok) return res.status(400).json({ error: submitResult.reason });
 
     state.selectedCommit = commitSha;
 
-    // On-chain submitCommit when wallet is configured
+    // On-chain submitCommit when wallet is configured. NOTE the contract
+    // requires msg.sender == capability agent (here: KORIN escrow job
+    // agent). The evaluator server can only submit when evaluator == agent;
+    // otherwise return an UNSIGNED agent transaction payload instead of
+    // attempting a doomed evaluator send or claiming on-chain submission.
     let onchainSubmitError = null;
-    if (escrowWriter && walletClient && state.job.id) {
+    let onchainSubmitTx = null;
+    let onchainSubmitPrepared = null;
+    if (escrowWriter && walletClient) {
       try {
-        // The contract expects a numeric jobId. Our local ID is 'job_XXXX'.
-        // We use the on-chain jobId if available, otherwise skip.
         const contractJobId = state.job.onchainJobId;
         if (contractJobId != null) {
-          const tx = await escrowWriter.write.submitCommit(
-            BigInt(contractJobId),
-            commitSha,
-            state.job.prUrl,
-          );
-          await publicClient.waitForTransactionReceipt({ hash: tx });
-          log('tx', `Commit submitted on-chain · tx ${tx.slice(0, 16)}…`);
+          const args = [
+            BigInt(contractJobId).toString(),
+            toBytes32Hex(commitSha, 'commitSha'),
+            state.job.prUrl || '',
+          ];
+          if (EVALUATOR_ADDRESS === agent) {
+            const tx = await escrowWriter.write.submitCommit(
+              BigInt(contractJobId),
+              args[1],
+              args[2],
+            );
+            const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+            if (receipt.status === 'reverted') throw new Error('submitCommit transaction reverted');
+            onchainSubmitTx = receipt.transactionHash;
+            log('tx', `Commit submitted on-chain · tx ${tx.slice(0, 16)}…`);
+          } else {
+            // The agent itself must sign this transaction from `agent`.
+            onchainSubmitPrepared = {
+              from: agent,
+              to: CONTRACT_ADDRESS,
+              chainId: 42220,
+              functionName: 'submitCommit',
+              args,
+              value: '0',
+              signed: false,
+              sent: false,
+              requires: `Contract requires msg.sender == job.agent (${agent}); evaluator server cannot relay it.`,
+            };
+            log('info', `On-chain submitCommit requires the agent itself to sign for ${agent}`);
+          }
+        } else {
+          onchainSubmitPrepared = null;
         }
       } catch (err) {
         onchainSubmitError = err.message;
@@ -539,6 +574,8 @@ app.post('/api/v1/submitCommit', async (req, res) => {
       jobId: state.job.id,
       demoMode: state.demoMode,
       onchainSubmitError,
+      onchainSubmitTx,
+      onchainSubmitPrepared,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -626,7 +663,8 @@ app.post('/api/v1/evaluate', async (req, res) => {
         testsPassed: 0,
         testsFailed: 0,
         failures: [{ name: 'workflow_integrity', error: 'Acceptance workflow was modified after funding' }],
-        ciLogUrl: `https://github.com/${state.job.repository}/actions/runs/verify-${state.selectedCommit.slice(0, 12)}`,
+        ciLogUrl: null, // local evaluator runs are not hosted CI; never fabricate a CI link
+        ciLogSource: 'KORIN local evaluator log (returned in ciLog)',
         evaluatedAt: Date.now(),
         decision: 'REJECT_SUBMISSION',
         decisionReason: 'Acceptance workflow was tampered with; payment refused.',
@@ -671,7 +709,8 @@ app.post('/api/v1/evaluate', async (req, res) => {
       testsPassed: ciRun.testsPassed,
       testsFailed: ciRun.testsFailed,
       failures: ciRun.results.filter((r) => !r.passed).map((r) => ({ name: r.testName, error: r.error })),
-      ciLogUrl: `https://github.com/${state.job.repository}/actions/runs/verify-${state.selectedCommit.slice(0, 12)}`,
+      ciLogUrl: null, // local evaluator runs are not hosted CI; never fabricate a CI link
+      ciLogSource: 'KORIN local evaluator log (returned in ciLog)',
       evaluatedAt: Date.now(),
       decision: allPassed ? 'RELEASE_PAYMENT' : 'REFUND_EMPLOYER',
       decisionReason: allPassed
@@ -702,6 +741,7 @@ app.post('/api/v1/evaluate', async (req, res) => {
           ciRun.testsRun,
         );
         const receipt2 = await publicClient.waitForTransactionReceipt({ hash: tx });
+        if (receipt2.status === 'reverted') throw new Error('recordVerdictAndSettle transaction reverted');
         settlementTx = receipt2.transactionHash;
         log('tx', `On-chain settlement · tx ${settlementTx.slice(0, 16)}…`);
       } catch (err) {
@@ -746,6 +786,7 @@ app.post('/api/v1/refund', async (req, res) => {
           reason || 'ci_failed',
         );
         const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
+        if (receipt.status === 'reverted') throw new Error('refund transaction reverted');
         refundTx = receipt.transactionHash;
         log('tx', `On-chain refund · tx ${refundTx.slice(0, 16)}…`);
       } catch (err) {

@@ -16,8 +16,9 @@ the footage is the real local stack (real contract, real git checkout, real
 
 The film is honest about its chain: every frame labels the run as
 **LOCAL HARDHAT CHAIN (chainId 31337)**. The same contract is deployed on Celo
-mainnet at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`, and **job #1 has been
-funded, submitted and settled on mainnet** with verifiable transaction hashes.
+mainnet at `0x30457fbcbb1a7023a540d48d93c6a6101b468ba4`; onchain event checks
+show **two funded synthetic test jobs, one of which was submitted and settled**,
+with verifiable transaction hashes. Neither is a real customer job.
 See [`EVIDENCE.md`](EVIDENCE.md) for the full local-vs-mainnet table.
 
 
@@ -54,9 +55,12 @@ ERC-8004 agent registration route against the Celo Identity Registry
 
 What exists in code is not the same as what has been executed on mainnet, and
 this README does not blur the two: the recorded demo runs on a local chain and
-says so on screen. The mainnet registration, x402 payment and a funded mainnet
-job **have all been executed** — see [`EVIDENCE.md`](EVIDENCE.md) for the
-full local-vs-mainnet table and transaction hashes.
+says so on screen. Mainnet escrow transactions, ERC-8004 registration, two
+synthetic funded test jobs, one synthetic settlement, and a separate x402
+payment **have been executed**; genuine Agent Vault `pay_request`, a paid
+KORIN evaluation payment, corrected-wallet attribution, real customer use,
+and ERC-8004 registration-origin attribution are **not proven**. See
+[`EVIDENCE.md`](EVIDENCE.md).
 
 
 ## How the user experiences it
