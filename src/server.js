@@ -24,6 +24,7 @@ import {
   getContract,
   parseEther,
   getAddress,
+  decodeEventLog,
 } from 'viem';
 import { withAttribution } from '@celo/attribution-tags';
 import {
@@ -354,6 +355,91 @@ app.post('/api/agentvault/logout', (req, res) => {
 
 const AV_ALLOWED_TOOLS = new Set(['get_token_catalog', 'pay_request']);
 
+// Buy `chainstack/celo` currently requests 10000 base units ($0.01 on any of
+// its accepted six-decimal stablecoins); payTo comes from Buy's live 402
+// payment instructions. KORIN independently checks an emitted Transfer.
+const AV_PAY_TO = '0x20faAca5F980E29639A0FCC6dcA6988E18ed333B';
+const AV_PAY_TOKENS = {
+  USDC: '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
+  USDT: '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e',
+  USAT: '0xD2ab3C9A02DBBAB236BfEC45D1d755DF4267F771',
+};
+const AV_MIN_BASE_UNITS = 10000n;
+const TRANSFER_EVENT = {
+  type: 'event',
+  name: 'Transfer',
+  inputs: [
+    { name: 'from', type: 'address', indexed: true },
+    { name: 'to', type: 'address', indexed: true },
+    { name: 'value', type: 'uint256' },
+  ],
+};
+const lower = (s) => String(s || '').toLowerCase();
+
+function payRequestText(result) {
+  const texts = (result?.content || [])
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text || '')
+    .join('\n');
+  let structured = '';
+  try { structured = result?.structuredContent ? JSON.stringify(result.structuredContent) : ''; } catch { /* ignore */ }
+  return `${texts}\n${structured}`;
+}
+
+/** Independently verify Agent Vault `pay_request` output against Celo. */
+async function verifyPayRequestResult(result, args = {}) {
+  const out = { ok: false, paid: false, transactionVerified: false, transferVerified: false, txHash: null };
+  if (result?.isError) return { ...out, reason: 'Agent Vault returned isError=true' };
+  const text = payRequestText(result);
+  if (!/\bstatus=ok\b/i.test(text)) return { ...out, reason: 'pay_request did not report status=ok' };
+  if (/\bpaid=false\b/i.test(text)) return { ...out, reason: 'route asked no payment; nothing claimed as paid' };
+  if (/\b(status=pending|waiting_on_owner=true)\b/i.test(text)) return { ...out, reason: 'payment pending owner approval; nothing claimed as paid' };
+  if (/\bpayment_outcome_unknown\b/i.test(text)) return { ...out, reason: 'payment outcome unknown; check again with the same idempotency key; no retry with a new key' };
+  if (!/\bpaid=true\b/i.test(text)) return { ...out, reason: 'pay_request did not report paid=true' };
+  out.paid = true;
+  if (/\breplay=true\b/i.test(text) && !/0x[0-9a-fA-F]{64}/.test(text)) {
+    return { ...out, reason: 'replayed payment has no transaction hash returned; original receipt cannot be rechecked' };
+  }
+  const hashMatch = text.match(/0x[0-9a-fA-F]{64}/);
+  if (!hashMatch) return { ...out, reason: 'paid=true but no payment transaction hash returned' };
+  const txHash = hashMatch[0];
+  out.txHash = txHash;
+  let receipt;
+  try { receipt = await publicClient.getTransactionReceipt({ hash: txHash }); }
+  catch { return { ...out, reason: 'payment transaction receipt not yet readable; do not retry payment; check the same result' }; }
+  if (receipt.status !== 'success') return { ...out, reason: 'payment transaction receipt reverted or not successful' };
+  out.transactionVerified = true;
+
+  const chainId = await publicClient.getChainId();
+  if (chainId !== 42220) return { ...out, reason: `wrong chain id ${chainId}; expected Celo mainnet 42220` };
+
+  let acceptedTokens = Object.entries(AV_PAY_TOKENS);
+  const requestedToken = String(args.token || '').toUpperCase();
+  if (requestedToken) acceptedTokens = acceptedTokens.filter(([name]) => name === requestedToken);
+
+  for (const log of receipt.logs || []) {
+    const tokenEntry = acceptedTokens.find(([, address]) => lower(address) === lower(log.address));
+    if (!tokenEntry) continue;
+    let decoded;
+    try { decoded = decodeEventLog({ abi: [TRANSFER_EVENT], data: log.data, topics: log.topics }); }
+    catch { continue; }
+    if (decoded.eventName !== 'Transfer') continue;
+    const a = decoded.args;
+    if (lower(a.to) !== lower(AV_PAY_TO)) continue;
+    if (BigInt(a.value) < AV_MIN_BASE_UNITS) continue;
+    out.ok = true;
+    out.transferVerified = true;
+    out.chainId = 42220;
+    out.asset = tokenEntry[1];
+    out.token = tokenEntry[0];
+    out.amountBaseUnits = BigInt(a.value).toString();
+    out.recipient = a.to;
+    out.amountUsdAtLeast = '0.01';
+    return out;
+  }
+  return { ...out, reason: 'no matching stablecoin Transfer to Buy payTo with required amount + asset + recipient found' };
+}
+
 app.post('/api/agentvault/mcp', async (req, res) => {
   const { tool, arguments: args } = req.body || {};
   if (!AV_ALLOWED_TOOLS.has(tool)) {
@@ -362,6 +448,16 @@ app.post('/api/agentvault/mcp', async (req, res) => {
   if (tool === 'pay_request') {
     if (!args?.card || typeof args.card !== 'string') {
       return res.status(400).json({ error: 'pay_request requires the wallet card id from get_token_catalog' });
+    }
+    if (
+      typeof args?.maxAmount !== 'string' ||
+      !/^\d+(?:\.\d{1,6})?$/.test(args.maxAmount) ||
+      Number(args.maxAmount) <= 0
+    ) {
+      return res.status(400).json({ error: 'pay_request requires maxAmount as a positive USD string with at most 6 decimals' });
+    }
+    if (args.token != null && !['USDC', 'USDT', 'USAT'].includes(String(args.token).toUpperCase())) {
+      return res.status(400).json({ error: 'pay_request token must be USDC, USDT, or USAT' });
     }
     if (!isAllowedPayUrl(args.url || '')) {
       return res.status(400).json({ error: 'pay_request URL must be a Buy gateway route (gateway.usebuy.ai / usebuy.ai)' });
@@ -375,16 +471,30 @@ app.post('/api/agentvault/mcp', async (req, res) => {
   if (!session?.tokens?.access_token) {
     return res.status(401).json({ error: 'Not connected to Agent Vault — sign in first' });
   }
-  try {
-    const result = await avCallTool(session, tool, args || {});
-    // MCP result (content / structuredContent / isError) returned verbatim;
-    // the frontend must check isError before claiming success.
-    res.json({ result });
-  } catch (err) {
+  let result;
+  try { result = await avCallTool(session, tool, args || {}); }
+  catch (err) {
     console.error(`Agent Vault tool ${tool} failed:`, err.message);
     if (/refresh token|no refresh/i.test(err.message || '')) session.tokens = null;
-    res.status(502).json({ error: `Agent Vault ${tool} call failed — reconnect if this persists` });
+    return res.status(502).json({ error: `Agent Vault ${tool} call failed — reconnect if this persists; check the same payment result/key before any retry` });
   }
+  // MCP output is returned verbatim; for pay_request KORIN ALSO checks
+  // status/paid, Celo receipt, chain, Transfer recipient/token/amount.
+  let verification = null;
+  if (tool === 'pay_request') {
+    try { verification = await verifyPayRequestResult(result, args || {}); }
+    catch (err) {
+      verification = {
+        ok: false,
+        paid: /\bpaid=true\b/i.test(payRequestText(result)),
+        transactionVerified: false,
+        transferVerified: false,
+        txHash: payRequestText(result).match(/0x[0-9a-fA-F]{64}/)?.[0] || null,
+        reason: 'payment may have occurred; independent verification failed. Do NOT retry with a new key. Check this result / original payment key. ' + err.message,
+      };
+    }
+  }
+  return res.json({ result, verification });
 });
 
 app.post('/api/v1/fundJob', async (req, res) => {

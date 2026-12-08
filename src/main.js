@@ -583,10 +583,31 @@ el.agentVaultPay.addEventListener('click', async () => {
     el.agentVaultResult.textContent = 'No Agent Vault wallet granted yet. Connect first and grant wallet access in Connected apps.'
     return
   }
+
+  // Payment confirmation happens HERE before pay_request is called, and
+  // Agent Vault applies its own per-card/payment approvals. Exact details:
+  //   maximum spend : $0.01 per request
+  //   payment asset : USDC, USDT, or USAT accepted by Buy; exact asset
+  //                   shown in Agent Vault approval (KORIN can verify which
+  //                   matching Transfer settled on Celo mainnet)
+  //   recipient     : Buy payTo 0x20faAca5F980E29639A0FCC6dcA6988E18ed333B
+  //   purpose       : paid read-only Chainstack Celo eth_blockNumber request
+  //                   used to verify KORIN's Celo mainnet integration
+  const approved = window.confirm(
+    'Approve Agent Vault payment?\n\n' +
+    'Pay UP TO $0.01.\n' +
+    'Payment asset: USDC, USDT, or USAT accepted by Buy; exact asset shown in Agent Vault approval.\n' +
+    'Recipient (Buy payTo): 0x20faAca5F980E29639A0FCC6dcA6988E18ed333B\n' +
+    'Purpose: paid read-only Chainstack Celo eth_blockNumber verification for KORIN.\n' +
+    'Network: Celo mainnet, chain ID 42220.\n' +
+    'This sends no funds itself; it authorises Agent Vault pay_request subject to Agent Vault permissions/approvals.',
+  )
+  if (!approved) return
+
   el.agentVaultPay.disabled = true
-  el.agentVaultResult.textContent = 'Paying via Agent Vault pay_request… success is only shown after the tool confirms it.'
+  el.agentVaultResult.textContent = 'Paying via Agent Vault pay_request… success is only shown after settlement verification.'
   try {
-    const { result } = await avApi('/api/agentvault/mcp', {
+    const { result, verification } = await avApi('/api/agentvault/mcp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -596,6 +617,9 @@ el.agentVaultPay.addEventListener('click', async () => {
           url: 'https://gateway.usebuy.ai/chainstack/celo',
           method: 'POST',
           body: { jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] },
+          maxAmount: '0.01',
+          // no retry logic here; ambiguous payment outcomes must reuse the
+          // SAME idempotency key / result, never silently pay twice.
         },
       }),
     })
@@ -604,14 +628,26 @@ el.agentVaultPay.addEventListener('click', async () => {
       el.agentVaultResult.textContent = 'Payment did NOT complete: ' + err
       return
     }
+    if (!verification?.ok) {
+      el.agentVaultResult.textContent =
+        'Payment NOT independently confirmed. Do NOT retry with a new payment key. ' +
+        (verification?.reason || 'No verified Celo transaction receipt was returned.') +
+        (verification?.txHash ? '\nPossible transaction hash: ' + verification.txHash : '') +
+        '\nRaw tool output:\n' + avToolText(result)
+      return
+    }
     avRender(
       el.agentVaultResult,
-      'x402 payment completed via Agent Vault pay_request (tool isError=false — verify the tx hash in the result below):\n' +
-        avToolText(result) +
-        (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent, null, 2) : ''),
+      'x402 payment CONFIRMED via Agent Vault pay_request + Celo verification.\n' +
+        `Chain: Celo mainnet ${verification.chainId}\n` +
+        `Transaction: ${verification.txHash}\n` +
+        `Asset: ${verification.token} (${verification.asset})\n` +
+        `Amount paid (base units): ${verification.amountBaseUnits}; maximum authorised $0.01; actual receipt amount shown above in base units\n` +
+        `Recipient: ${verification.recipient}\n\nRaw tool output:\n` +
+        avToolText(result),
     )
   } catch (err) {
-    el.agentVaultResult.textContent = 'Payment failed: ' + err.message
+    el.agentVaultResult.textContent = 'Payment failed or verification unavailable. Do NOT blindly retry; check the payment result / same key. ' + err.message
   } finally {
     el.agentVaultPay.disabled = false
   }

@@ -155,7 +155,7 @@ npm test
 | `tests/agentvault-auth.test.js` | PKCE / state / callback / payment-URL safety |
 | `tests/server-hardening.test.js` | contract event, job id, bytes32, receipt, no-fabrication checks |
 
-`npm test` → **27 / 27 passing** in the current source checkout (not a claim
+`npm test` → **28 / 28 passing** in the current source checkout (not a claim
 about the original submitted commit `808af2d`). `npm run build` → clean.
 `npx hardhat compile` → no contract changes; artifacts current. Genuine
 Agent Vault end-to-end / payment checks are not claimed.

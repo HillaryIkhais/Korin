@@ -72,3 +72,20 @@ test('settlement + submit honestly flag prepared / confirmed states only after r
   assert.ok(src.includes('settlementTx = receipt2.transactionHash;'));
   assert.ok(!src.includes('x402 payment successful via Agent Vault!')); // KORIN server, not UI
 });
+
+
+test('Agent Vault pay_request requires maxAmount and never treats fetch resolve / isError=false as payment proof', () => {
+  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(server.includes('typeof args?.maxAmount'));
+  assert.ok(server.includes("!/^\\d+(?:\\.\\d{1,6})?$/.test(args.maxAmount)"));
+  assert.ok(server.includes("verifyPayRequestResult(result, args || {})"));
+  assert.ok(server.includes("receipt.status !== 'success'"));
+  assert.ok(server.includes("lower(a.to) !== lower(AV_PAY_TO)"));
+  assert.ok(server.includes('BigInt(a.value) < AV_MIN_BASE_UNITS'));
+  assert.ok(main.includes("window.confirm("));
+  assert.ok(main.includes("Pay UP TO $0.01"));
+  assert.ok(main.includes("if (!verification?.ok)"));
+  assert.ok(!main.includes('x402 payment successful via Agent Vault!'));
+  assert.ok(!main.includes("fetch resolves"));
+});
