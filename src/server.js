@@ -51,6 +51,14 @@ import {
 } from './ci-verifier.js'
 import { registerAgentOnERC8004, isAgentRegistered } from './erc8004-registration.js'
 import { runAcceptanceTests } from './ci-runner.js'
+import { randomBytes } from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  AV_ISSUER, AV_MCP_URL, AV_SCOPE, AV_SESSION_COOKIE,
+  createPkcePair, createState, statesEqual, buildAuthorizeUrl,
+  isAllowedPayUrl, parseCookies, sessionCookie,
+} from './agentvault-auth.js';
 
 // ============================================================================
 // Config
@@ -110,6 +118,7 @@ let evaluatorRegistered = false;
 // ============================================================================
 
 const app = express();
+app.set('trust proxy', 1); // behind Render's proxy: req.protocol/redirect_uri must reflect https
 
 // CORS — frontend runs on Vite dev server (port 5175), server on 3001
 app.use((_req, res, next) => {
@@ -160,6 +169,219 @@ const state = {
 
 app.get('/api/v1/health', (_req, res) => {
   res.json({ status: 'ok', chainId: 42220, demoMode: state.demoMode });
+});
+
+// ============================================================================
+// Agent Vault — website sign-in + x402 checkout via the managed agent wallet
+// ----------------------------------------------------------------------------
+// Agent Vault holds the agent-wallet key; KORIN never receives or needs a
+// private key. Flow: authorization-code + PKCE (S256), unique single-use
+// state per attempt, code exchanged server-side, tokens kept server-side in
+// an httpOnly session cookie, MCP calls made server-side with the official
+// SDK client (initialization + streamable-HTTP/SSE handled by the SDK).
+// The browser only receives a boolean callback message — never codes/tokens.
+// ============================================================================
+
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || '').replace(/\/$/, '');
+const avSessions = new Map(); // sessionId -> { tokens|null, pending|null }
+let avClientId = process.env.AGENTVAULT_CLIENT_ID || null;
+
+function avRedirectUri(req) {
+  const origin = PUBLIC_ORIGIN || `${req.protocol}://${req.get('host')}`;
+  return `${origin}/callback`;
+}
+
+function avSession(req, res) {
+  const cookies = parseCookies(req.headers.cookie);
+  let id = cookies[AV_SESSION_COOKIE];
+  if (!id || !avSessions.has(id)) {
+    id = randomBytes(32).toString('base64url');
+    avSessions.set(id, { tokens: null, pending: null });
+    res.setHeader('Set-Cookie', sessionCookie(id, { secure: req.protocol === 'https' }));
+  }
+  return avSessions.get(id);
+}
+
+async function ensureAvClientId(redirectUri) {
+  if (avClientId) return avClientId;
+  // Dynamic client registration (discovered: registration_endpoint, auth method "none")
+  const r = await fetch(`${AV_ISSUER}/oauth2/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'KORIN',
+      redirect_uris: [redirectUri],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      scope: AV_SCOPE,
+      token_endpoint_auth_method: 'none',
+    }),
+  });
+  if (!r.ok) throw new Error(`Agent Vault client registration failed (${r.status})`);
+  const j = await r.json().catch(() => ({}));
+  if (!j.client_id) throw new Error('Agent Vault registration returned no client_id');
+  avClientId = j.client_id;
+  log(`Agent Vault OAuth client registered (${avClientId.slice(0, 8)}…)`);
+  return avClientId;
+}
+
+async function avTokenRequest(body) {
+  const r = await fetch(`${AV_ISSUER}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) {
+    throw new Error(j.error_description || j.error || `token endpoint ${r.status}`);
+  }
+  return {
+    access_token: j.access_token,
+    refresh_token: j.refresh_token || null,
+    expires_at: Date.now() + (Number(j.expires_in || 3600) * 1000),
+  };
+}
+
+async function refreshAvToken(session, force = false) {
+  const t = session.tokens;
+  if (!t?.refresh_token) throw new Error('No refresh token — reconnect Agent Vault');
+  if (!force && t.expires_at - Date.now() > 30_000) return t;
+  session.tokens = await avTokenRequest({
+    grant_type: 'refresh_token',
+    client_id: avClientId,
+    refresh_token: t.refresh_token,
+  });
+  if (!session.tokens.refresh_token) session.tokens.refresh_token = t.refresh_token;
+  return session.tokens;
+}
+
+async function avCallTool(session, name, args) {
+  await refreshAvToken(session);
+  const attempt = async () => {
+    const client = new Client({ name: 'korin', version: '0.1.0' }, { capabilities: {} });
+    const transport = new StreamableHTTPClientTransport(new URL(AV_MCP_URL), {
+      requestInit: { headers: { Authorization: `Bearer ${session.tokens.access_token}` } },
+    });
+    try {
+      await client.connect(transport); // MCP initialize handshake
+      return await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 });
+    } finally {
+      try { await client.close(); } catch { /* already closed */ }
+    }
+  };
+  try {
+    return await attempt();
+  } catch (err) {
+    if (/401|unauthor/i.test(err.message || '')) {
+      await refreshAvToken(session, true);
+      return attempt();
+    }
+    throw err;
+  }
+}
+
+function avCallbackPage(ok, error) {
+  const payload = ok
+    ? "{type:'agentvault-callback',ok:true}"
+    : `{type:'agentvault-callback',ok:false,error:${JSON.stringify(error || 'sign-in failed')}}`;
+  return `<!doctype html><html><body><p>${ok ? 'Connected to Agent Vault. Returning…' : 'Agent Vault sign-in failed. Returning…'}</p><script>
+    try{window.opener&&window.opener.postMessage(${payload},window.location.origin)}catch(e){}
+    setTimeout(()=>window.close(),300);
+  </script></body></html>`;
+}
+
+app.post('/api/agentvault/login', async (req, res) => {
+  try {
+    const session = avSession(req, res);
+    const redirectUri = avRedirectUri(req);
+    const clientId = await ensureAvClientId(redirectUri);
+    const { verifier, challenge } = createPkcePair();
+    const state = createState();
+    session.pending = { state, verifier, clientId, redirectUri, exp: Date.now() + 10 * 60 * 1000 };
+    res.json({
+      authUrl: buildAuthorizeUrl({ clientId, redirectUri, scope: AV_SCOPE, state, challenge }),
+    });
+  } catch (err) {
+    console.error('Agent Vault login start failed:', err.message);
+    res.status(502).json({ error: 'Could not start Agent Vault sign-in' });
+  }
+});
+
+app.get('/callback', async (req, res) => {
+  const session = avSession(req, res);
+  const done = (ok, error) => res.type('html').send(avCallbackPage(ok, error));
+  const { code, state: returnedState, error } = req.query;
+  const pending = session.pending;
+  session.pending = null; // single-use, whatever happens next
+  if (error) return done(false, 'authorization denied');
+  if (!pending || Date.now() > pending.exp) return done(false, 'sign-in expired — try again');
+  if (!statesEqual(returnedState, pending.state)) return done(false, 'state mismatch');
+  if (!code) return done(false, 'no authorization code returned');
+  try {
+    session.tokens = await avTokenRequest({
+      grant_type: 'authorization_code',
+      code: String(code),
+      client_id: pending.clientId,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier,
+    });
+    log('Agent Vault signed in (tokens held server-side; user still grants card/wallet access in Connected apps)');
+    return done(true);
+  } catch (err) {
+    console.error('Agent Vault token exchange failed:', err.message);
+    return done(false, 'token exchange failed');
+  }
+});
+
+app.get('/api/agentvault/status', (req, res) => {
+  const cookies = parseCookies(req.headers.cookie);
+  const session = avSessions.get(cookies[AV_SESSION_COOKIE]);
+  res.json({
+    connected: !!session?.tokens?.access_token,
+    expiresAt: session?.tokens?.expires_at || null,
+  });
+});
+
+app.post('/api/agentvault/logout', (req, res) => {
+  const cookies = parseCookies(req.headers.cookie);
+  avSessions.delete(cookies[AV_SESSION_COOKIE]);
+  res.setHeader('Set-Cookie', sessionCookie('', { secure: req.protocol === 'https', maxAge: 0 }));
+  res.json({ ok: true });
+});
+
+const AV_ALLOWED_TOOLS = new Set(['get_token_catalog', 'pay_request']);
+
+app.post('/api/agentvault/mcp', async (req, res) => {
+  const { tool, arguments: args } = req.body || {};
+  if (!AV_ALLOWED_TOOLS.has(tool)) {
+    return res.status(400).json({ error: `Tool not allowed: ${String(tool)}` });
+  }
+  if (tool === 'pay_request') {
+    if (!args?.card || typeof args.card !== 'string') {
+      return res.status(400).json({ error: 'pay_request requires the wallet card id from get_token_catalog' });
+    }
+    if (!isAllowedPayUrl(args.url || '')) {
+      return res.status(400).json({ error: 'pay_request URL must be a Buy gateway route (gateway.usebuy.ai / usebuy.ai)' });
+    }
+    if (args.method && !['GET', 'POST'].includes(args.method)) {
+      return res.status(400).json({ error: 'pay_request method must be GET or POST' });
+    }
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const session = avSessions.get(cookies[AV_SESSION_COOKIE]);
+  if (!session?.tokens?.access_token) {
+    return res.status(401).json({ error: 'Not connected to Agent Vault — sign in first' });
+  }
+  try {
+    const result = await avCallTool(session, tool, args || {});
+    // MCP result (content / structuredContent / isError) returned verbatim;
+    // the frontend must check isError before claiming success.
+    res.json({ result });
+  } catch (err) {
+    console.error(`Agent Vault tool ${tool} failed:`, err.message);
+    if (/refresh token|no refresh/i.test(err.message || '')) session.tokens = null;
+    res.status(502).json({ error: `Agent Vault ${tool} call failed — reconnect if this persists` });
+  }
 });
 
 app.post('/api/v1/fundJob', async (req, res) => {

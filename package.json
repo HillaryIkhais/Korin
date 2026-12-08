@@ -16,6 +16,7 @@
   "type": "module",
   "dependencies": {
     "@celo/attribution-tags": "^0.7.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
     "@x402/core": "^2.33.0",
     "@x402/evm": "^2.33.0",

@@ -467,113 +467,162 @@ async function evaluate() {
 // Agent Vault Integration
 // ============================================================================
 
-let agentVaultAccessToken = null
+// Agent Vault holds the agent wallet (and its key) — KORIN never sees a
+// private key, an auth code, or an access token. The browser asks the
+// server to start PKCE login, the popup returns via /callback on this
+// origin, and all MCP calls go through the server proxy.
+
+let avWalletCard = null
+
+function avToolText(result) {
+  const texts = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text)
+  if (texts.length) return texts.join('\n')
+  return result?.structuredContent ? JSON.stringify(result.structuredContent, null, 2) : ''
+}
+
+function avToolError(result) {
+  return result?.isError ? (avToolText(result) || 'Agent Vault tool returned an error') : null
+}
+
+async function avApi(path, opts) {
+  const r = await fetch(path, opts)
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
+  return j
+}
+
+// MCP output is untrusted: always render via textContent, never innerHTML.
+function avRender(target, text) {
+  target.textContent = typeof text === 'string' ? text : JSON.stringify(text, null, 2)
+}
+
+async function avLoadCatalog() {
+  const { result } = await avApi('/api/agentvault/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool: 'get_token_catalog', arguments: {} }),
+  })
+  const err = avToolError(result)
+  if (err) throw new Error(err.slice(0, 300))
+
+  let catalog = result.structuredContent
+  if (!catalog) {
+    try { catalog = JSON.parse(avToolText(result)) } catch { catalog = result }
+  }
+  avRender(el.agentVaultCatalog, catalog)
+  el.agentVaultCatalog.style.display = 'block'
+
+  avWalletCard = catalog?.wallets?.[0]?.card || null
+  if (avWalletCard) {
+    el.agentVaultStatus.textContent = 'Connected — Agent Vault wallet granted, ready to pay'
+    el.agentVaultConnect.textContent = 'Connected'
+    el.agentVaultConnect.disabled = true
+    el.agentVaultPay.style.display = 'inline-block'
+  } else {
+    // First get_token_catalog creates the connection; the user must grant
+    // specific cards/wallet in Agent Vault → Connected apps before use.
+    el.agentVaultStatus.textContent =
+      'Signed in. Now open Agent Vault → Connected apps, connect KORIN, and grant access to your agent wallet — then click Connect again.'
+    el.agentVaultConnect.disabled = false
+  }
+  return catalog
+}
 
 el.agentVaultConnect.addEventListener('click', async () => {
-  const clientId = 'korin-agent'
-  const redirectUri = 'http://localhost:3001/callback'
-  const scope = 'openid profile email'
-  const state = 'korin-agent-vault-auth'
-
-  const authUrl = `https://auth.agentvault.io/oauth2/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(scope)}&state=${state}`
-
-  const authWindow = window.open(authUrl, '_blank', 'width=500,height=600')
-
-  const messageHandler = async (event) => {
-    if (event.origin === window.location.origin && event.data.type === 'agentvault-callback') {
-      const code = event.data.code
-      window.removeEventListener('message', messageHandler)
-
-      try {
-        const tokenResp = await fetch('https://auth.agentvault.io/oauth2/token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            grant_type: 'authorization_code',
-            code: code,
-            client_id: clientId,
-            redirect_uri: redirectUri,
-          }),
-        })
-
-        const tokenData = await tokenResp.json()
-        agentVaultAccessToken = tokenData.access_token
-
-        el.agentVaultStatus.textContent = 'Connected'
-        el.agentVaultConnect.textContent = 'Connected'
-        el.agentVaultConnect.disabled = true
-        el.agentVaultCatalog.style.display = 'block'
-
-        // Get token catalog
-        const catalogResp = await fetch('https://mcp.agentvault.io/mcp', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json, text/event-stream',
-            'Authorization': `Bearer ${agentVaultAccessToken}`,
-          },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'tools/call',
-            params: { name: 'get_token_catalog', arguments: {} },
-          }),
-        })
-
-        const catalogBody = await catalogResp.text()
-        const catalogData = JSON.parse(catalogBody)
-        console.log('Token catalog:', catalogData)
-
-        el.agentVaultCatalog.innerHTML = `<pre>${JSON.stringify(catalogData, null, 2)}</pre>`
-        el.agentVaultPay.style.display = 'inline-block'
-
-      } catch (err) {
-        console.error('Token exchange failed:', err)
-        el.agentVaultStatus.textContent = 'Auth failed'
-      }
+  el.agentVaultConnect.disabled = true
+  el.agentVaultStatus.textContent = 'Opening Agent Vault sign-in…'
+  let popup
+  try {
+    const { authUrl } = await avApi('/api/agentvault/login', { method: 'POST' })
+    popup = window.open(authUrl, 'agentvault-auth', 'width=520,height=640')
+    if (!popup) {
+      el.agentVaultStatus.textContent = 'Sign-in popup blocked — allow popups for this site and retry.'
+      el.agentVaultConnect.disabled = false
+      return
     }
+  } catch (err) {
+    el.agentVaultStatus.textContent = 'Could not start Agent Vault sign-in: ' + err.message
+    el.agentVaultConnect.disabled = false
+    return
   }
 
-  window.addEventListener('message', messageHandler)
+  const cleanup = () => {
+    window.removeEventListener('message', handler)
+    clearInterval(poll)
+  }
+  const handler = async (event) => {
+    if (event.origin !== window.location.origin || event.data?.type !== 'agentvault-callback') return
+    cleanup()
+    if (!event.data.ok) {
+      el.agentVaultStatus.textContent = 'Agent Vault sign-in failed: ' + (event.data.error || 'cancelled')
+      el.agentVaultConnect.disabled = false
+      return
+    }
+    el.agentVaultStatus.textContent = 'Signed in — loading wallet…'
+    try {
+      await avLoadCatalog()
+    } catch (err) {
+      el.agentVaultStatus.textContent =
+        'Signed in, but wallet not available yet: ' + err.message +
+        ' — grant access in Agent Vault → Connected apps, then click Connect again.'
+      el.agentVaultConnect.disabled = false
+    }
+  }
+  const poll = setInterval(() => {
+    if (popup.closed) {
+      cleanup()
+      el.agentVaultConnect.disabled = false
+      el.agentVaultStatus.textContent = 'Sign-in window closed — click Connect to try again.'
+    }
+  }, 800)
+  window.addEventListener('message', handler)
 })
 
 el.agentVaultPay.addEventListener('click', async () => {
-  el.agentVaultResult.textContent = 'Making x402 payment through Agent Vault...'
-
+  if (!avWalletCard) {
+    el.agentVaultResult.textContent = 'No Agent Vault wallet granted yet. Connect first and grant wallet access in Connected apps.'
+    return
+  }
+  el.agentVaultPay.disabled = true
+  el.agentVaultResult.textContent = 'Paying via Agent Vault pay_request… success is only shown after the tool confirms it.'
   try {
-    const payResp = await fetch('https://mcp.agentvault.io/mcp', {
+    const { result } = await avApi('/api/agentvault/mcp', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json, text/event-stream',
-        'Authorization': `Bearer ${agentVaultAccessToken}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: {
-          name: 'buy_curl',
-          arguments: {
-            url: 'https://gateway.usebuy.ai/chainstack/celo',
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', method: 'eth_blockNumber', params: [], id: 1 }),
-          },
+        tool: 'pay_request',
+        arguments: {
+          card: avWalletCard,
+          url: 'https://gateway.usebuy.ai/chainstack/celo',
+          method: 'POST',
+          body: { jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] },
         },
       }),
     })
-
-    const payBody = await payResp.text()
-    console.log('x402 payment response:', payBody)
-
-    el.agentVaultResult.innerHTML = `<div style="color: green;">x402 payment successful via Agent Vault!<br/>Response: ${payBody}</div>`
-
+    const err = avToolError(result)
+    if (err) {
+      el.agentVaultResult.textContent = 'Payment did NOT complete: ' + err
+      return
+    }
+    avRender(
+      el.agentVaultResult,
+      'x402 payment completed via Agent Vault pay_request (tool isError=false — verify the tx hash in the result below):\n' +
+        avToolText(result) +
+        (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent, null, 2) : ''),
+    )
   } catch (err) {
-    console.error('x402 payment failed:', err)
-    el.agentVaultResult.innerHTML = `<div style="color: red;">x402 payment failed: ${err.message}</div>`
+    el.agentVaultResult.textContent = 'Payment failed: ' + err.message
+  } finally {
+    el.agentVaultPay.disabled = false
   }
 })
+
+// Resume hint if a server-side session already exists.
+avApi('/api/agentvault/status')
+  .then((s) => {
+    if (s.connected) el.agentVaultStatus.textContent = 'Agent Vault session found — click Connect to load the wallet.'
+  })
+  .catch(() => {})
 
 async function refundJob() {
   if (!state.job) { toast('No job', 'error'); return }
