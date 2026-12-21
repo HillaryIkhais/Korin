@@ -135,11 +135,11 @@
         <div class="form-grid">
           <div class="form-group">
             <label>GitHub issue</label>
-            <input id="issueUrl" value="https://github.com/HillaryIkhais/CRUX/issues/412" />
+            <input id="issueUrl" value="https://github.com/HillaryIkhais/Korin/issues/1" />
           </div>
           <div class="form-group">
             <label>Repository</label>
-            <input id="repository" value="HillaryIkhais/CRUX" />
+            <input id="repository" value="HillaryIkhais/Korin" />
           </div>
           <div class="form-group">
             <label>Escrow amount (ETH · local chain)</label>
@@ -147,7 +147,7 @@
           </div>
           <div class="form-group">
             <label>Employer</label>
-            <input id="employer" class="mono" value="0xMaintainer" />
+            <input id="employer" class="mono" value="0x2dFc05c07C196179ED8ED5F3d7dc14a6bABD5b7A" />
           </div>
           <div class="form-group">
             <label>Agent wallet address (0x…)</label>
@@ -155,9 +155,11 @@
           </div>
           <div class="form-group" style="grid-column: span 2;">
             <label>Acceptance tests (one per line) — pinned at funding time</label>
-            <textarea id="acceptanceTests" rows="3">Build must pass
-QNX 8.0 support returns exit code 0
-API changes are reproduced</textarea>
+            <textarea id="acceptanceTests" rows="6">tests/ci-runner.test.js
+tests/server-hardening.test.js
+tests/agentvault-auth.test.js
+tests/escrow.test.js
+tests/reconcile.test.js</textarea>
           </div>
           <div class="form-group" style="grid-column: span 2;">
             <label>Acceptance workflow file</label>
@@ -165,7 +167,7 @@ API changes are reproduced</textarea>
           </div>
           <div class="form-group">
             <label>Base commit (SHA)</label>
-            <input id="baseCommit" value="4a67d48a77097b279f24de9eb6dadf21e8701a63" />
+            <input id="baseCommit" value="be6d5180798b25aea939f86d7e8ca0d1e3c4fe98" />
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
