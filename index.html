@@ -228,6 +228,28 @@ tests/reconcile.test.js</textarea>
     </section>
 
     <section>
+      <h2 class="section-title"><span class="icon">🔀</span>GitHub pull request — verify on the real repo</h2>
+      <div class="card">
+        <p class="tiny muted" style="margin-bottom:10px">
+          The same escrow, against a real pull request on
+          <code>HillaryIkhais/Korin</code>. Pin the baseline from GitHub, then verify a PR:
+          KORIN observes the workflow + pinned tests <em>at the PR head</em>, runs them in the
+          Docker sandbox, settles onchain, and posts the verdict back onto the PR as the
+          <code>korin/acceptance</code> check.
+        </p>
+        <div class="form-group">
+          <label>Pull request URL</label>
+          <input id="pr-url" value="https://github.com/HillaryIkhais/Korin/pull/2" />
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button id="fund-github-btn" class="btn">1. Pin baseline from GitHub</button>
+          <button id="verify-pr-btn" class="btn primary">2. Verify this pull request</button>
+        </div>
+        <div id="pr-result" style="margin-top:12px"></div>
+      </div>
+    </section>
+
+    <section>
       <h2 class="section-title"><span class="icon">🧾</span>Signed acceptance receipt</h2>
       <div class="card">
         <div id="receipt-box"></div>

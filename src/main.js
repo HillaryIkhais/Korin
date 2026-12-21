@@ -64,6 +64,10 @@ const el = {
   acceptanceTests: $('acceptanceTests'),
   baseCommit: $('baseCommit'),
   fundBtn: $('fund-btn'),
+  fundGithubBtn: $('fund-github-btn'),
+  verifyPrBtn: $('verify-pr-btn'),
+  prUrl: $('pr-url'),
+  prResult: $('pr-result'),
   submitBtn: $('submit-btn'),
   evaluateBtn: $('evaluate-btn'),
   refundBtn: $('refund-btn'),
@@ -409,12 +413,91 @@ async function fundJob() {
   }
 }
 
+// --- GitHub-native path: baseline and PR head both come from GitHub --------
+
+async function fundJobGitHub() {
+  const repo = el.repo.value.trim()
+  const workflowFile = el.workflowFile.value.trim()
+  const tests = el.acceptanceTests.value.trim().split('\n').filter(Boolean)
+  const baseCommit = el.baseCommit.value.trim()
+
+  if (!repo || !workflowFile || !baseCommit || tests.length === 0) {
+    toast('Repository, workflow file, base commit and at least one test path are required', 'error')
+    return
+  }
+
+  el.fundGithubBtn.disabled = true
+  toast('Reading workflow + tests from GitHub, pinning baseline hash…', 'info')
+  try {
+    const result = await api('/fundJobGitHub', {
+      method: 'POST',
+      body: JSON.stringify({ repo, workflowFile, acceptanceTests: tests, baseCommit }),
+    })
+    el.pinnedHash.textContent = `Pinned: ${result.baselineHash.slice(0, 16)}…`
+    log('tx', `GitHub baseline pinned · ${result.baselineHash.slice(0, 16)}… (${tests.length} test files @ ${baseCommit.slice(0, 12)})`)
+    toast('Baseline pinned from GitHub', 'success')
+    el.prResult.innerHTML = `<div class="banner success">Baseline pinned onchain at <code>${esc(baseCommit.slice(0, 12))}</code> — hash <code>${esc(result.baselineHash.slice(0, 24))}…</code></div>`
+    await refreshState()
+  } catch (err) {
+    toast('Pinning failed: ' + err.message, 'error')
+  } finally {
+    el.fundGithubBtn.disabled = false
+  }
+}
+
+function renderPrResult(r) {
+  const badge = r.passed ? 'success' : 'danger'
+  const title = r.passed ? 'PAYMENT RELEASED' : 'PAYMENT REFUSED'
+  const check = r.github?.posted
+    ? `Check posted → <a href="${esc(r.prUrl)}" target="_blank" rel="noopener"><code>korin/acceptance</code> = ${r.passed ? 'success' : 'failure'}</a>`
+    : `<span class="muted">Check not posted: ${esc((r.github?.results || []).map((x) => x.reason).join('; ') || 'unknown')}</span>`
+  const settlement = r.settlement?.ok
+    ? `Settlement tx <code>${esc(r.settlement.txHash.slice(0, 20))}…</code> (block ${r.settlement.blockNumber})`
+    : r.settlement?.onchainReverted
+      ? `Onchain rejected it: <code>${esc(r.settlement.error)}</code>`
+      : esc(r.settlement?.error || 'not settled')
+
+  el.prResult.innerHTML = `
+    <div class="banner ${badge}"><b>${title}</b> — PR #${r.prNumber} <code>${esc(r.headSha.slice(0, 12))}</code></div>
+    <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));gap:12px;margin-top:10px">
+      <div class="metric"><div class="metric-label">Pinned baseline</div><div class="metric-value hash hash-ok">${esc(r.baselineHash.slice(0, 16))}…</div></div>
+      <div class="metric"><div class="metric-label">Observed at PR head</div><div class="metric-value hash ${r.workflowTampered ? 'hash-bad' : 'hash-ok'}">${esc(r.observedHash.slice(0, 16))}…</div></div>
+      <div class="metric"><div class="metric-label">Sandbox tests</div><div class="metric-value ${r.testsFailed ? 'danger' : 'safe'}">${r.testsPassed} / ${r.testsRun} passed</div></div>
+      <div class="metric"><div class="metric-label">Docker sandbox</div><div class="metric-value ${r.sandboxed ? 'safe' : 'danger'}">${r.sandboxed ? 'network=none' : 'NOT SANDBOXED'}</div></div>
+    </div>
+    <div class="tiny muted" style="margin-top:10px">${esc(r.decisionReason)}</div>
+    <div class="tiny muted" style="margin-top:4px">${settlement}</div>
+    <div class="tiny" style="margin-top:4px">${check}</div>`
+}
+
+async function verifyPr() {
+  const prUrl = el.prUrl.value.trim()
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(prUrl)) {
+    toast('Enter a pull request URL like https://github.com/owner/repo/pull/1', 'error')
+    return
+  }
+  el.verifyPrBtn.disabled = true
+  el.prResult.innerHTML = '<div class="tiny muted">Cloning the PR head, running the pinned tests in the Docker sandbox, settling onchain…</div>'
+  toast('Verifying pull request…', 'info')
+  try {
+    const r = await api('/verifyPr', { method: 'POST', body: JSON.stringify({ prUrl }) })
+    renderPrResult(r)
+    log(r.passed ? 'tx' : 'revert', `PR #${r.prNumber}: ${r.verdict} — ${r.decisionReason}`)
+    toast(r.passed ? 'Payment released' : 'Payment refused', r.passed ? 'success' : 'warning')
+    await refreshState()
+  } catch (err) {
+    el.prResult.innerHTML = `<div class="banner danger">${esc(err.message)}</div>`
+    toast('Verification failed: ' + err.message, 'error')
+  } finally {
+    el.verifyPrBtn.disabled = false
+  }
+}
+
 async function submitCommit() {
   if (!state.selectedCommit || !state.job) {
     toast('Pick a commit and fund a job first', 'error')
     return
-  }
-  el.submitBtn.disabled = true
+  }  el.submitBtn.disabled = true
   try {
     const agentAddress = el.agentAddress.value.trim()
     if (!agentAddress && !DEMO_MODE) {
@@ -738,6 +821,8 @@ async function verifyReceiptAction() {
 // ---------------------------------------------------------------------------
 
 el.fundBtn.addEventListener('click', fundJob)
+el.fundGithubBtn.addEventListener('click', fundJobGitHub)
+el.verifyPrBtn.addEventListener('click', verifyPr)
 el.submitBtn.addEventListener('click', submitCommit)
 el.evaluateBtn.addEventListener('click', evaluate)
 el.refundBtn.addEventListener('click', refundJob)
