@@ -1,55 +1,239 @@
 /**
- * ci-runner.js — Real CI test execution using isolated git worktrees.
+ * ci-runner.js — Real CI test execution in an isolated Docker sandbox.
  *
- * The evaluator checks out the exact submitted commit in a temporary
- * worktree and runs the employer-pinned acceptance tests there.
+ * The evaluator clones the exact submitted commit into a temporary
+ * worktree on the host (git operations only — git never executes code
+ * from the repository), then runs the employer-pinned acceptance tests
+ * INSIDE a locked-down container:
  *
- * SECURITY: Does NOT run `npm install` from the submitted repository.
- * Untrusted install scripts can exfiltrate environment variables including
- * signing keys. Tests are run with `node --test` against the specific
- * acceptance test files pinned by the employer at funding time — not the
- * repository's own test command (which could be anything).
+ *   - --network=none      : the submitted code cannot phone home
+ *   - read-only rootfs    : nothing outside the mounted work dir is writable
+ *   - memory/CPU/pids caps: no fork bombs, no host resource starvation
+ *   - no secrets mounted  : signing keys are unreachable from the sandbox
+ *   - no npm install      : untrusted install scripts can never run
+ *
+ * SECURITY: every external command is executed with execFileSync and an
+ * argument array — user-controlled values (repo URL, commit SHA, test
+ * paths) are NEVER interpolated into a shell string. Inputs are validated
+ * against strict patterns before use (defense in depth).
+ *
+ * FAIL-CLOSED: if Docker is unavailable or the sandbox cannot start,
+ * evaluation refuses. Submitted code is never executed on the host as a
+ * fallback.
  *
  * Pure Node.js — no external dependencies beyond the standard library.
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { mkdtemp, rm, access } from 'fs/promises';
-import { join } from 'path';
+import { join, resolve, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 
-/**
- * Result of running one acceptance test.
- * @typedef {Object} CITestResult
- * @property {string} testName — name of the test
- * @property {boolean} passed — whether the test passed
- * @property {string} error — error message if failed, null if passed
- * @property {number} durationMs — how long the test took
- */
+/** Default container image used for acceptance test execution. */
+export const SANDBOX_IMAGE = process.env.KORIN_SANDBOX_IMAGE || 'node:22-bookworm';
+
+/** Label applied to every KORIN sandbox container (used for cleanup). */
+const SANDBOX_LABEL = 'korin.sandbox';
+
+/** Hard limits for a single sandbox run. */
+const SANDBOX_LIMITS = Object.freeze({
+  memory: '1g',
+  cpus: '1',
+  pidsLimit: '512',
+  timeoutMs: 180000,
+});
+
+// ---------------------------------------------------------------------------
+// Input validation — strict allowlists, not denylists.
+// ---------------------------------------------------------------------------
+
+/** https://github.com/owner/name(.git) — nothing else reaches a subprocess. */
+const REPO_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?$/;
+/** Full 40-char git SHA-1. */
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+/** Relative path inside the repo: no leading slash, no "..", no shell chars. */
+const TEST_PATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 /**
- * Full CI evaluation result.
+ * Validate every external input before it can reach a subprocess.
+ * Throws with a precise reason — callers must treat a throw as a refusal.
+ * @param {string} repoUrl
+ * @param {string} commitSha
+ * @param {string[]} acceptanceTests
+ */
+export function validateRunnerInputs(repoUrl, commitSha, acceptanceTests) {
+  if (typeof repoUrl !== 'string' || !REPO_URL_RE.test(repoUrl)) {
+    throw new Error(`sandbox_refused: repoUrl is not an allowed GitHub URL: ${String(repoUrl).slice(0, 120)}`);
+  }
+  if (typeof commitSha !== 'string' || !COMMIT_SHA_RE.test(commitSha)) {
+    throw new Error(`sandbox_refused: commitSha is not a 40-char lowercase hex SHA: ${String(commitSha).slice(0, 120)}`);
+  }
+  if (!Array.isArray(acceptanceTests) || acceptanceTests.length === 0) {
+    throw new Error('sandbox_refused: no acceptance tests pinned');
+  }
+  for (const t of acceptanceTests) {
+    if (typeof t !== 'string' || !TEST_PATH_RE.test(t) || t.includes('..')) {
+      throw new Error(`sandbox_refused: invalid acceptance test path: ${String(t).slice(0, 120)}`);
+    }
+  }
+}
+
+/**
+ * Verify a test path resolves inside the work dir (after join) — blocks
+ * any traversal that slipped past the pattern.
+ * @param {string} baseDir
+ * @param {string} testPath
+ * @returns {string} absolute path (inside baseDir)
+ */
+function resolveInside(baseDir, testPath) {
+  const abs = resolve(baseDir, testPath);
+  const rel = relative(baseDir, abs);
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(`sandbox_refused: test path escapes work dir: ${testPath}`);
+  }
+  return abs;
+}
+
+// ---------------------------------------------------------------------------
+// Docker helpers
+// ---------------------------------------------------------------------------
+
+/** Run a Docker CLI command with an argument array (never a shell string). */
+function docker(args, options = {}) {
+  return execFileSync('docker', args, {
+    stdio: 'pipe',
+    encoding: 'utf8',
+    ...options,
+  });
+}
+
+/**
+ * Check that Docker is present and the daemon answers.
+ * @returns {{ ok: boolean, reason?: string }}
+ */
+export function sandboxAvailable() {
+  try {
+    docker(['version', '--format', '{{.Server.Version}}'], { timeout: 10000 });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: `docker unavailable: ${err.message}` };
+  }
+}
+
+/** Best-effort removal of any running KORIN sandbox containers (timeout cleanup). */
+async function cleanupSandboxContainers() {
+  try {
+    const ids = docker(['ps', '-q', '--filter', `label=${SANDBOX_LABEL}`, '--filter', 'status=running']);
+    for (const id of ids.split('\n').filter(Boolean)) {
+      try { docker(['kill', id], { timeout: 10000 }); } catch { /* already gone */ }
+    }
+  } catch { /* nothing to clean */ }
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox test execution
+// ---------------------------------------------------------------------------
+
+/**
+ * Run pinned acceptance tests inside a locked-down container.
+ *
+ * @param {string} workDir — host directory with the checked-out repo (mounted read-only)
+ * @param {string[]} testPaths — repo-relative test file paths
+ * @param {Object} [options]
+ * @param {string} [options.image] — container image (default SANDBOX_IMAGE)
+ * @param {number} [options.timeoutMs]
+ * @returns {Promise<{ output: string, exitCode: number, timedOut: boolean }>}
+ */
+export async function runTestsInSandbox(workDir, testPaths, options = {}) {
+  const image = options.image || SANDBOX_IMAGE;
+  const timeoutMs = options.timeoutMs || SANDBOX_LIMITS.timeoutMs;
+
+  const availability = sandboxAvailable();
+  if (!availability.ok) {
+    // FAIL-CLOSED: never fall back to running untrusted code on the host.
+    throw new Error(`sandbox_unavailable: ${availability.reason}`);
+  }
+
+  for (const t of testPaths) resolveInside(workDir, t);
+
+  // Repo is mounted read-only at /repo; the container cwd is a writable
+  // tmpfs at /work so tests that write artifacts still work — but only
+  // inside the throwaway tmpfs, never on the host.
+  const containerTestPaths = testPaths.map((t) => `/repo/${t}`);
+  const args = [
+    'run',
+    '--rm',
+    `--label=${SANDBOX_LABEL}`,
+    '--network=none',
+    '--read-only',
+    `--memory=${SANDBOX_LIMITS.memory}`,
+    `--cpus=${SANDBOX_LIMITS.cpus}`,
+    '--pids-limit=' + SANDBOX_LIMITS.pidsLimit,
+    '--tmpfs', '/tmp:rw,size=256m',
+    '--tmpfs', '/work:rw,size=256m',
+    '--security-opt', 'no-new-privileges',
+    '-v', `${resolve(workDir)}:/repo:ro`,
+    '-w', '/work',
+    '--entrypoint', 'node',
+    image,
+    '--test',
+    '--test-reporter=tap',
+    ...containerTestPaths,
+  ];
+
+  try {
+    const output = docker(args, { timeout: timeoutMs });
+    return { output, exitCode: 0, timedOut: false };
+  } catch (err) {
+    if (err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT') {
+      await cleanupSandboxContainers();
+      return { output: err.stdout?.toString() || '', exitCode: 124, timedOut: true };
+    }
+    // docker run exits non-zero when tests fail — that is a normal result,
+    // not an infrastructure error. TAP output carries the verdict.
+    const output = `${err.stdout?.toString() || ''}${err.stderr?.toString() || ''}`;
+    if (output.includes('TAP version') || output.includes('not ok')) {
+      return { output, exitCode: typeof err.status === 'number' ? err.status : 1, timedOut: false };
+    }
+    // Daemon/image-level failure: fail closed, never retry on the host.
+    throw new Error(`sandbox_failed: ${output.trim().slice(0, 500) || err.message}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Main entry point
+// ---------------------------------------------------------------------------
+
+/**
+ * Result of running acceptance tests.
  * @typedef {Object} CIRunResult
  * @property {boolean} passed — all tests passed
  * @property {number} testsRun — total number of tests executed
  * @property {number} testsPassed — number of tests that passed
  * @property {number} testsFailed — number of tests that failed
- * @property {CITestResult[]} results — per-test results
+ * @property {Object[]} results — per-test results
  * @property {string} log — combined test output log
- * @property {string} worktreePath — path to the worktree used (for debugging)
+ * @property {boolean} sandboxed — true if tests ran in the container sandbox
  */
 
 /**
- * Run acceptance tests against a specific commit in an isolated worktree.
+ * Run acceptance tests against a specific commit.
  *
- * @param {string} repoUrl — GitHub repository URL
- * @param {string} commitSha — the exact commit SHA to test
+ * Host side: git clone/fetch/checkout only (validated args, execFileSync).
+ * Test execution: Docker sandbox with network disabled — see runTestsInSandbox.
+ *
+ * @param {string} repoUrl — GitHub repository URL (https://github.com/owner/name.git)
+ * @param {string} commitSha — the exact 40-char commit SHA to test
  * @param {string[]} acceptanceTests — list of test file paths pinned by the employer
  * @param {Object} [options]
  * @param {string} [options.baseDir] — base directory for worktrees (default: system temp)
+ * @param {string} [options.image] — sandbox container image
  * @returns {Promise<CIRunResult>}
  */
 export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [], options = {}) {
+  // Validate ALL inputs before anything touches a subprocess.
+  validateRunnerInputs(repoUrl, commitSha, acceptanceTests);
+
   const baseDir = options.baseDir || tmpdir();
   const worktreeDir = await mkdtemp(join(baseDir, 'korin-ci-'));
 
@@ -61,29 +245,30 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
     results: [],
     log: '',
     worktreePath: worktreeDir,
+    sandboxed: true,
   };
 
   try {
-    // Clone the repository (shallow, single branch)
+    // Clone the repository (shallow, single branch) — argument array, no shell.
     result.log += `[${new Date().toISOString()}] Cloning ${repoUrl}...\n`;
-    execSync(`git clone --depth 1 "${repoUrl}" "${worktreeDir}"`, {
+    execFileSync('git', ['clone', '--depth', '1', repoUrl, worktreeDir], {
       stdio: 'pipe',
       timeout: 120000,
     });
 
     // Fetch and checkout the exact commit
     result.log += `[${new Date().toISOString()}] Checking out ${commitSha}...\n`;
-    execSync(`git -C "${worktreeDir}" fetch origin "${commitSha}"`, {
+    execFileSync('git', ['-C', worktreeDir, 'fetch', 'origin', commitSha], {
       stdio: 'pipe',
       timeout: 120000,
     });
-    execSync(`git -C "${worktreeDir}" checkout "${commitSha}"`, {
+    execFileSync('git', ['-C', worktreeDir, 'checkout', commitSha], {
       stdio: 'pipe',
       timeout: 30000,
     });
 
     // Verify working tree is clean at the exact commit (no uncommitted changes)
-    const status = execSync(`git -C "${worktreeDir}" status --porcelain`, {
+    const status = execFileSync('git', ['-C', worktreeDir, 'status', '--porcelain'], {
       stdio: 'pipe',
       encoding: 'utf8',
     });
@@ -96,8 +281,6 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
     // test file must be self-contained (Node stdlib only).
     result.log += `[${new Date().toISOString()}] Skipping npm install (untrusted code — security policy)\n`;
 
-    // Run the pinned acceptance test files directly with node --test
-    // No npm test script — we control exactly which files run
     if (acceptanceTests.length === 0) {
       result.log += `[${new Date().toISOString()}] No acceptance tests pinned — cannot evaluate\n`;
       return result;
@@ -106,10 +289,9 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
     // Filter to only test files that exist at this commit
     const testFiles = [];
     for (const t of acceptanceTests) {
-      const fullPath = join(worktreeDir, t);
       try {
-        await access(fullPath);
-        testFiles.push(fullPath);
+        await access(resolveInside(worktreeDir, t));
+        testFiles.push(t);
       } catch {
         // file doesn't exist at this commit
       }
@@ -130,29 +312,27 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
       return result;
     }
 
-    result.log += `[${new Date().toISOString()}] Running: node --test --test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}\n`;
+    result.log += `[${new Date().toISOString()}] Running in sandbox (${options.image || SANDBOX_IMAGE}, network=none): node --test ${testFiles.join(' ')}\n`;
 
-    let testOutput = '';
-    let testPassed = true;
-
-    try {
-      testOutput = execSync(`node --test --test-reporter=tap ${testFiles.map((t) => `"${t}"`).join(' ')}`, {
-        cwd: worktreeDir,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 120000,
-        encoding: 'utf8',
-      });
-    } catch (err) {
-      testPassed = false;
-      testOutput = err.stdout ? err.stdout.toString() : '';
-      testOutput += err.stderr ? err.stderr.toString() : '';
-      if (!testOutput) testOutput = err.message;
+    const sandbox = await runTestsInSandbox(worktreeDir, testFiles, { image: options.image });
+    if (sandbox.timedOut) {
+      result.log += `[${new Date().toISOString()}] ERROR: sandbox timed out after ${SANDBOX_LIMITS.timeoutMs}ms\n`;
+      result.passed = false;
+      result.testsRun = testFiles.length;
+      result.testsFailed = testFiles.length;
+      result.results = testFiles.map((t) => ({
+        testName: t,
+        passed: false,
+        error: 'sandbox timeout',
+        durationMs: 0,
+      }));
+      return result;
     }
 
-    result.log += testOutput + '\n';
+    result.log += sandbox.output + '\n';
 
     // Parse TAP output from node --test
-    const parseResults = parseTapOutput(testOutput);
+    const parseResults = parseTapOutput(sandbox.output);
 
     result.testsRun = parseResults.testsRun;
     result.testsPassed = parseResults.testsPassed;
@@ -161,8 +341,21 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
     result.passed = result.testsFailed === 0 && result.testsRun > 0;
 
   } catch (err) {
+    // Includes sandbox_unavailable / sandbox_failed / input validation —
+    // everything fails closed with passed=false and the reason in the log.
     result.log += `[${new Date().toISOString()}] ERROR: ${err.message}\n`;
     result.passed = false;
+    if (result.testsRun === 0 && err.message.startsWith('sandbox_')) {
+      result.sandboxed = false;
+      result.results = acceptanceTests.map((t) => ({
+        testName: t,
+        passed: false,
+        error: err.message,
+        durationMs: 0,
+      }));
+      result.testsRun = acceptanceTests.length;
+      result.testsFailed = acceptanceTests.length;
+    }
   } finally {
     // Clean up worktree
     try {
@@ -228,7 +421,7 @@ function parseTapOutput(output) {
  */
 export function isWorkingTreeDirty(repoPath) {
   try {
-    const status = execSync(`git -C "${repoPath}" status --porcelain`, {
+    const status = execFileSync('git', ['-C', repoPath, 'status', '--porcelain'], {
       stdio: 'pipe',
       encoding: 'utf8',
     });

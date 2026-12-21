@@ -248,7 +248,9 @@ export async function evaluateCI(job, submission, trustedWorkflow) {
       const ciRunResult = await runAcceptanceTests(
         `https://github.com/${job.repository}.git`,
         commitSha,
-        acceptanceTests.map((t) => t.path),
+        acceptanceTests
+          .map((t) => (typeof t === 'string' ? t : t?.path)) // paths are plain strings; tolerate {path} objects
+          .filter((t) => typeof t === 'string' && t.length > 0),
       )
       testsRun = ciRunResult.testsRun
       testsPassed = ciRunResult.testsPassed
