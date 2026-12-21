@@ -328,6 +328,10 @@ async function fundJob() {
     toast('Fill all job fields', 'error')
     return
   }
+  if (tests.length === 0) {
+    toast('List at least one acceptance test path — a job with no pinned tests cannot be verified', 'error')
+    return
+  }
 
   el.fundBtn.disabled = true
   toast('Reading workflow and acceptance tests, pinning hash…', 'info')
@@ -353,8 +357,10 @@ async function fundJob() {
     const result = await api('/fundJob', {
       method: 'POST',
       body: JSON.stringify({
+        // Test *contents* are intentionally NOT sent: the server fetches the
+        // trusted baseline itself from repo@baseCommit (baseline provenance).
         repo, issueUrl, amount, employer, agent,
-        workflowFile, acceptanceTests: tests, acceptanceTestContents, baseCommit,
+        workflowFile, acceptanceTests: tests, baseCommit,
       }),
     })
 

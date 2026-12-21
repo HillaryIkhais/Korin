@@ -498,21 +498,38 @@ app.post('/api/agentvault/mcp', async (req, res) => {
 });
 
 app.post('/api/v1/fundJob', async (req, res) => {
-  const { repo, issueUrl, amount, employer, agent, workflowFile, acceptanceTests, acceptanceTestContents, baseCommit } = req.body;
+  // NOTE: acceptance test *contents* are never accepted from the request body.
+  // The trusted baseline must be fetched server-side from the repository at
+  // baseCommit — otherwise the "original tests" are whatever the caller sent.
+  const { repo, issueUrl, amount, employer, agent, workflowFile, acceptanceTests, baseCommit } = req.body;
 
   if (!repo || !issueUrl || !amount || !employer || !agent || !workflowFile || !baseCommit) {
     return res.status(400).json({ error: 'Missing required fields' });
   }
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    return res.status(400).json({ error: 'repo must be "owner/name"' });
+  }
+  if (!/^[0-9a-f]{7,40}$/i.test(baseCommit)) {
+    return res.status(400).json({ error: 'baseCommit must be a commit SHA' });
+  }
+  const testPaths = Array.isArray(acceptanceTests) ? acceptanceTests : [];
+  if (testPaths.length === 0 || testPaths.some((p) => typeof p !== 'string' || p.length === 0)) {
+    return res.status(400).json({ error: 'acceptanceTests must list at least one test file path' });
+  }
 
   try {
+    // Fetch the workflow AND the full acceptance test bundle from the repo at
+    // baseCommit. Funding fails closed if any baseline file is missing.
     const fetched = await fetchGitHubFile(repo, workflowFile, baseCommit);
-    const hash = await sha256Hex(fetched.content);
+    const fetchedTests = await Promise.all(
+      testPaths.map((testPath) => fetchGitHubFile(repo, testPath, baseCommit))
+    );
     const trustedWorkflow = await recordTrustedWorkflow({
       workflowId: workflowFile,
       workflowContent: fetched.content,
       baseCommit,
-      acceptanceTests: acceptanceTests || [],
-      acceptanceTestsContent: acceptanceTestContents || [],
+      acceptanceTests: testPaths,
+      acceptanceTestsContent: fetchedTests.map((t) => t.content),
     });
 
     state.trustedWorkflow = trustedWorkflow;
@@ -587,7 +604,11 @@ app.post('/api/v1/fundJob', async (req, res) => {
       demoMode: state.demoMode,
       fundingError,
       workflowHash: state.trustedWorkflow.workflowHash,
+      // SHA-256 over workflow + acceptance test bundle fetched from baseCommit
+      // (same combined scheme used at evaluate time — this is the tamper baseline)
+      baselineHash: state.trustedWorkflow.workflowHash,
       baseCommit: state.trustedWorkflow.baseCommit,
+      baselineSource: `github:${repo}@${baseCommit}`,
     });
   } catch (err) {
     console.error('Funding failed:', err);

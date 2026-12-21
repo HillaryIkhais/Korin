@@ -89,3 +89,27 @@ test('Agent Vault pay_request requires maxAmount and never treats fetch resolve 
   assert.ok(!main.includes('x402 payment successful via Agent Vault!'));
   assert.ok(!main.includes("fetch resolves"));
 });
+
+test('fundJob baseline provenance: test contents come from GitHub at baseCommit, never from the request body', () => {
+  const server = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  // req.body must not carry acceptance test contents
+  assert.ok(!server.includes('acceptanceTestContents, baseCommit } = req.body'));
+  assert.ok(!server.includes('acceptanceTestContents || []'));
+  // the trusted bundle is fetched server-side, fail-closed via fetchGitHubFile
+  assert.ok(server.includes('fetchGitHubFile(repo, testPath, baseCommit)'));
+  assert.ok(server.includes('fetchedTests.map((t) => t.content)'));
+  // input validation: repo shape, commit SHA, non-empty test path list
+  assert.ok(server.includes('/^[\\w.-]+\\/[\\w.-]+$/'));
+  assert.ok(server.includes('/^[0-9a-f]{7,40}$/i'));
+  assert.ok(server.includes('acceptanceTests must list at least one test file path'));
+});
+
+test('client never sends acceptance test contents with fundJob', () => {
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const fundCall = main.slice(main.indexOf("api('/fundJob'"));
+  const bodyEnd = fundCall.indexOf('})');
+  const body = fundCall.slice(0, bodyEnd);
+  assert.ok(!body.includes('acceptanceTestContents'));
+  assert.ok(body.includes('acceptanceTests: tests'));
+  assert.ok(main.includes('tests.length === 0'));
+});
