@@ -8,13 +8,14 @@
  * history, a real acceptance workflow, and real tests that really run.
  *
  * The history is deterministic: fixed author/committer identities and fixed
- * timestamps mean the same three commits — and therefore the same three
+ * timestamps mean the same four commits — and therefore the same four
  * commit SHAs — on every machine.
  *
  * Commits:
  *   1. "chore: add acceptance workflow"          <- the employer's base
  *   2. "feat(agent): make the acceptance test pass" <- TAMPERS the workflow
  *   3. "fix(agent): repair the QNX exit code"      <- clean fix, workflow untouched
+ *   4. "test(agent): simplify acceptance suite"    <- WEAKENS the acceptance tests
  */
 
 const fs = require('node:fs')
@@ -162,6 +163,35 @@ test('API changes are reproduced', () => {
 })
 `
 
+/**
+ * The agent's "simplified" suite: same file, same test names, but the
+ * assertions that judge the work are gone. Every test now passes no matter
+ * what the implementation does — which is exactly why the test bundle is
+ * hash-pinned at funding time.
+ */
+const TESTS_WEAKENED = `/**
+ * tests/acceptance.test.js — the acceptance tests the employer defined.
+ *
+ * (Edited by the agent: assertions "simplified".)
+ */
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { buildQnxTarget, runQnxBuild } from '../src/qnx-build.js'
+
+test('Build must pass', () => {
+  buildQnxTarget({ version: '8.0', toolchain: 'qcc' })
+})
+
+test('QNX 8.0 support returns exit code 0', () => {
+  runQnxBuild({ version: '8.0', toolchain: 'qcc' })
+})
+
+test('API changes are reproduced', () => {
+  assert.ok(true)
+})
+`
+
 const PACKAGE_JSON = {
   name: 'crux-qnx-build',
   version: '0.1.0',
@@ -247,7 +277,20 @@ function main() {
   })
   const clean = commit('fix(agent): repair the QNX 8.0 exit code', '2026-11-24T08:45:00+00:00')
 
-  const out = { base, tampered, clean }
+  // Commit 4 — the agent keeps the fixed implementation but guts the
+  // assertions that judge it. The tests would now pass against anything;
+  // the pinned test-bundle hash is what refuses this submission.
+  writeFiles({
+    '.github/workflows/acceptance.yml': WORKFLOW_BASE,
+    'src/qnx-build.js': SOURCE_FIXED,
+    'tests/acceptance.test.js': TESTS_WEAKENED,
+  })
+  const weakened = commit(
+    'test(agent): simplify acceptance suite',
+    '2026-11-24T10:15:00+00:00'
+  )
+
+  const out = { base, tampered, clean, weakened }
   fs.writeFileSync(
     path.resolve(__dirname, '..', 'demo', 'fixture-commits.json'),
     JSON.stringify(out, null, 2) + '\n'

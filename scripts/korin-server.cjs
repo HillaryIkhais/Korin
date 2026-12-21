@@ -26,6 +26,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const { pathToFileURL } = require('node:url')
 
 const ROOT = path.resolve(__dirname, '..')
 const REPO = path.join(ROOT, 'demo', 'repo')
@@ -132,30 +133,47 @@ function toBytes32(hex) {
 }
 
 /**
- * Run the repository's real acceptance tests at a specific commit.
- * Uses a throwaway git worktree so the working copy is never touched.
+ * Run the repository's real acceptance tests at a specific commit —
+ * INSIDE the locked-down Docker sandbox (src/ci-runner.js).
+ *
+ * SECURITY: submitted repository code never executes on this host. The
+ * worktree is mounted read-only into a container with --network=none,
+ * read-only rootfs and memory/CPU/pids caps. If the sandbox cannot start,
+ * evaluation fails closed — there is no `shell: true` host fallback.
+ *
+ * @param {string} commit — 40-hex commit sha
+ * @param {string[]} testPaths — repo-relative pinned acceptance test files
  */
-function runTestsAtCommit(commit) {
+async function runTestsAtCommit(commit, testPaths) {
   const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'korin-ci-'))
   let stdout = ''
-  let stderr = ''
   let passed = 0
   let failed = 0
   const tests = []
 
+  const failAll = (reason) => ({
+    tests: (testPaths || []).map((p) => ({ name: p, passed: false, error: reason })),
+    testsRun: (testPaths || []).length,
+    testsPassed: 0,
+    testsFailed: (testPaths || []).length,
+    log: `SANDBOX REFUSED — ${reason}`,
+    stderr: reason,
+    sandboxed: false,
+  })
+
   try {
     git(['worktree', 'add', '--detach', '-q', worktree, commit])
-    try {
-      const result = require('node:child_process').spawnSync(
-        'node',
-        ['--test', '--test-reporter=tap', 'tests/*.test.js'],
-        { cwd: worktree, encoding: 'utf8', shell: true }
-      )
-      stdout = result.stdout || ''
-      stderr = result.stderr || ''
-    } catch (err) {
-      stderr = String(err.message)
+
+    const existing = (testPaths || []).filter((p) => fs.existsSync(path.join(worktree, p)))
+    if (existing.length === 0) {
+      return failAll('pinned acceptance test files not found at this commit')
     }
+
+    const { runTestsInSandbox } = await import(
+      pathToFileURL(path.join(ROOT, 'src', 'ci-runner.js')).href
+    )
+    const sandbox = await runTestsInSandbox(worktree, existing)
+    stdout = sandbox.output
 
     // Parse the TAP output for real per-test results.
     for (const line of stdout.split('\n')) {
@@ -169,6 +187,13 @@ function runTestsAtCommit(commit) {
         tests.push({ name: notOk[1].trim(), passed: false })
       }
     }
+
+    if (passed + failed === 0) {
+      // No TAP at all — infrastructure problem, never a silent pass.
+      return failAll('sandbox produced no TAP output')
+    }
+  } catch (err) {
+    return failAll(String(err.message || err))
   } finally {
     try {
       git(['worktree', 'remove', '--force', worktree])
@@ -184,8 +209,46 @@ function runTestsAtCommit(commit) {
     testsPassed: passed,
     testsFailed: failed,
     log: stdout.split('\n').slice(0, 60).join('\n'),
-    stderr: stderr.split('\n').slice(0, 20).join('\n'),
+    stderr: '',
+    sandboxed: true,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Acceptance baseline — workflow + test bundle pinned at funding time
+// ---------------------------------------------------------------------------
+
+/** Pinned acceptance test files at a commit (repo-relative paths). */
+function listTestFilesAtCommit(commit) {
+  const out = git(['ls-tree', '-r', '--name-only', commit, 'tests'])
+  return out.split('\n').filter((p) => p.endsWith('.js') || p.endsWith('.mjs'))
+}
+
+/**
+ * Read the acceptance baseline (workflow + test bundle) out of a commit.
+ * A file missing at that commit reads as [FILE NOT FOUND] — a deletion can
+ * never silently match the pinned baseline.
+ */
+function readBaseline(workflowPath, testPaths, commit) {
+  const files = [{ path: workflowPath, content: readFileAtCommit(commit, workflowPath) }]
+  for (const p of testPaths) {
+    let content
+    try {
+      content = readFileAtCommit(commit, p)
+    } catch {
+      content = '[FILE NOT FOUND]'
+    }
+    files.push({ path: p, content })
+  }
+  return files
+}
+
+/**
+ * SHA-256 over the canonical "path\ncontent" bundle joined by \n---\n —
+ * the exact same scheme the hosted verifier (src/ci-verifier.js) uses.
+ */
+function baselineHashOf(files) {
+  return sha256(files.map((f) => `${f.path}\n${f.content}`).join('\n---\n'))
 }
 
 // ---------------------------------------------------------------------------
@@ -294,8 +357,17 @@ const ACTIONS = {
     const commits = listCommits()
     const base = commits[0]
     const workflowPath = '.github/workflows/acceptance.yml'
-    const workflowContent = readFileAtCommit(base.sha, workflowPath)
-    const workflowHash = sha256(workflowContent)
+
+    // BASELINE PROVENANCE: the trusted baseline is read out of the base
+    // commit itself — workflow AND the full acceptance test bundle. Nothing
+    // comes from the request body, so neither party can choose what
+    // "passing" means after the money is locked.
+    const testPaths = listTestFilesAtCommit(base.sha)
+    if (testPaths.length === 0) {
+      throw new Error('no acceptance test files at base commit — refusing to fund')
+    }
+    const baselineFiles = readBaseline(workflowPath, testPaths, base.sha)
+    const workflowHash = baselineHashOf(baselineFiles)
 
     const tx = await state.escrow.connect(state.signers.employer).fundJob(
       state.addresses.agent,
@@ -308,10 +380,22 @@ const ACTIONS = {
     )
     const receipt = await tx.wait()
     state.jobId = Number(await state.escrow.nextJobId()) - 1
-    state.pinned = { workflowHash, baseCommit: base.sha, workflowId: workflowPath, baseSubject: base.subject }
+    state.pinned = {
+      workflowHash, // combined baseline hash: workflow + test bundle
+      workflowOnlyHash: sha256(baselineFiles[0].content),
+      testsHash: baselineHashOf(baselineFiles.slice(1)),
+      baselineHash: workflowHash,
+      baseCommit: base.sha,
+      workflowId: workflowPath,
+      testPaths,
+      acceptanceTests: testPaths.join('\n'),
+      baseSubject: base.subject,
+      createdAt: Date.now(),
+    }
 
     log(
-      `funded job #${state.jobId} — pinned workflow ${workflowHash.slice(0, 16)}… @ ${base.sha.slice(0, 12)}`,
+      `funded job #${state.jobId} — pinned baseline ${workflowHash.slice(0, 16)}… ` +
+        `(workflow + ${testPaths.length} test file${testPaths.length === 1 ? '' : 's'}) @ ${base.sha.slice(0, 12)}`,
       'tx'
     )
     return {
@@ -319,6 +403,8 @@ const ACTIONS = {
       blockNumber: receipt.blockNumber,
       jobId: state.jobId,
       workflowHash,
+      baselineHash: workflowHash,
+      testPaths,
       baseCommit: base.sha,
       workflowId: workflowPath,
     }
@@ -330,7 +416,9 @@ const ACTIONS = {
     const tx = await state.escrow.connect(state.signers.agent).submitCommit(
       state.jobId,
       shaToBytes32(commitSha),
-      prUrl || `https://github.com/HillaryIkhais/CRUX/pull/${state.jobId}`
+      // Never fabricate a pull-request link: the funded issue URL is the
+      // honest reference until a real PR exists for this submission.
+      prUrl || 'https://github.com/HillaryIkhais/Korin/issues/1'
     )
     const receipt = await tx.wait()
     log(`agent submitted commit ${commitSha.slice(0, 12)}…`, 'tx')
@@ -343,17 +431,30 @@ const ACTIONS = {
    */
   async evaluate({ commitSha }) {
     const { ethers } = require('ethers')
+    if (!state.pinned) throw new Error('no baseline pinned — fund a job first')
+
     const commits = listCommits()
     const commit = commits.find((c) => c.sha === commitSha) || commits[commits.length - 1]
 
-    const workflowPath = '.github/workflows/acceptance.yml'
-    const workflowContentAtCommit = readFileAtCommit(commit.sha, workflowPath)
-    const workflowHashObserved = sha256(workflowContentAtCommit)
+    const workflowPath = state.pinned.workflowId
+    const testPaths = state.pinned.testPaths
 
-    log(`evaluator running real acceptance tests at ${commit.sha.slice(0, 12)}…`, 'info')
-    const ci = runTestsAtCommit(commit.sha)
+    // Observe the baseline AT THE SUBMITTED COMMIT with the same scheme the
+    // funding used: workflow + pinned test bundle. Any change — a weakened
+    // assertion, a deleted test file, an edited workflow — changes this hash.
+    const observedFiles = readBaseline(workflowPath, testPaths, commit.sha)
+    const workflowHashObserved = baselineHashOf(observedFiles)
+    const workflowOnlyObserved = sha256(observedFiles[0].content)
+    const testsObserved = baselineHashOf(observedFiles.slice(1))
+    const workflowTampered = workflowHashObserved !== state.pinned.workflowHash
+    const workflowOnlyTampered = workflowOnlyObserved !== state.pinned.workflowOnlyHash
+    const testsTampered = testsObserved !== state.pinned.testsHash
+
+    log(`evaluator running real acceptance tests at ${commit.sha.slice(0, 12)}… (sandbox)`, 'info')
+    const ci = await runTestsAtCommit(commit.sha, testPaths)
     log(
-      `CI finished: ${ci.testsPassed}/${ci.testsRun} acceptance tests passed — workflow hash ${workflowHashObserved.slice(0, 16)}…`,
+      `CI finished: ${ci.testsPassed}/${ci.testsRun} acceptance tests passed — ` +
+        `baseline ${workflowHashObserved.slice(0, 16)}… ${workflowTampered ? 'MISMATCH' : 'matches pin'}`,
       'info'
     )
 
@@ -403,9 +504,12 @@ const ACTIONS = {
       commitSha: commit.sha,
       commitSubject: commit.subject,
       workflowHashObserved,
+      baselineHashObserved: workflowHashObserved,
       pinnedWorkflowHash: state.pinned ? state.pinned.workflowHash : null,
-      workflowTampered:
-        state.pinned ? workflowHashObserved !== state.pinned.workflowHash : null,
+      workflowTampered,
+      workflowOnlyTampered,
+      testsTampered,
+      sandboxed: ci.sandboxed !== false,
       tests: ci.tests,
       testsRun: ci.testsRun,
       testsPassed: ci.testsPassed,
@@ -417,8 +521,12 @@ const ACTIONS = {
       commitHash: commit.sha,
       verdict: settlement?.ok ? 'RELEASE_PAYMENT' : 'REFUSE_PAYMENT',
       decisionReason: settlement?.ok
-        ? `Workflow hash matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${commit.sha.slice(0, 12)}.`
-        : settlement?.error || 'Payment refused by the escrow contract.',
+        ? `Baseline matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${commit.sha.slice(0, 12)}.`
+        : workflowOnlyTampered
+          ? 'Acceptance workflow was modified after funding; payment refused.'
+          : testsTampered
+            ? 'Acceptance test file was modified after funding (weakened or deleted); payment refused.'
+            : `Acceptance tests did not pass (${ci.testsPassed}/${ci.testsRun}); payment refused.`,
       receipt: settlement?.ok
         ? {
             receiptHash: settlement.txHash,
@@ -533,8 +641,8 @@ async function readState() {
       status: statusLabel.toLowerCase(),
       statusCode: Number(j.status), // 0 Funded 1 Submitted 2 Released 3 Refunded
       statusLabel,
-      repository: 'HillaryIkhais/CRUX',
-      githubIssueUrl: 'https://github.com/HillaryIkhais/CRUX/issues/412',
+      repository: 'HillaryIkhais/Korin',
+      githubIssueUrl: 'https://github.com/HillaryIkhais/Korin/issues/1',
       acceptanceTests: state.pinned ? state.pinned.acceptanceTests : '',
       trustedWorkflow: state.pinned
         ? {
