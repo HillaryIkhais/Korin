@@ -14,6 +14,8 @@
  * are used in tests; live mode calls the GitHub REST API).
  */
 
+import { runAcceptanceTests } from './ci-runner.js'
+
 const GITHUB_API = 'https://api.github.com'
 
 /**
@@ -75,6 +77,24 @@ export async function recordTrustedWorkflow(params) {
 }
 
 /**
+ * Encode an "owner/name" repository slug for a GitHub API path segment.
+ *
+ * SECURITY/CORRECTNESS: never run encodeURIComponent() over the whole slug —
+ * GitHub's contents endpoint returns 404 for "owner%2Fname". Each part is
+ * encoded separately, and malformed slugs are rejected outright.
+ * @param {string} repo — "owner/name"
+ * @returns {string} "owner/name" with each part URI-encoded
+ */
+export function encodeRepoSlug(repo) {
+  const parts = String(repo).split('/');
+  const valid = parts.length === 2 && parts.every((p) => /^[\w.-]+$/.test(p));
+  if (!valid) {
+    throw new Error(`Invalid repository slug: ${String(repo).slice(0, 120)}`);
+  }
+  return `${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`;
+}
+
+/**
  * Fetch a file's content from a GitHub repository at a given ref.
  * Public repos are readable without authentication (rate-limited).
  * @param {string} repo — "owner/name"
@@ -83,7 +103,7 @@ export async function recordTrustedWorkflow(params) {
  * @returns {Promise<{ content: string, sha: string }>}
  */
 export async function fetchGitHubFile(repo, path, ref) {
-  const url = `${GITHUB_API}/repos/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`
+  const url = `${GITHUB_API}/repos/${encodeRepoSlug(repo)}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`
   const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } })
   if (!res.ok) {
     throw new Error(`GitHub API ${res.status} for ${path}@${ref}: ${await res.text().catch(() => '')}`)
@@ -103,7 +123,7 @@ export async function fetchGitHubFile(repo, path, ref) {
  * @returns {Promise<Array<{ runId, runAttempt, headSha, workflowId, status, conclusion, url }>>}
  */
 export async function fetchGitHubActionsRuns(repo, limit = 10) {
-  const url = `${GITHUB_API}/repos/${encodeURIComponent(repo)}/actions/runs?per_page=${limit}`
+  const url = `${GITHUB_API}/repos/${encodeRepoSlug(repo)}/actions/runs?per_page=${limit}`
   const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } })
   if (!res.ok) {
     throw new Error(`GitHub Actions API ${res.status}: ${await res.text().catch(() => '')}`)

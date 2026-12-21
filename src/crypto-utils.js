@@ -33,6 +33,22 @@ export async function sha256Hex(input) {
 }
 
 /**
+ * Encode an "owner/name" repository slug for a GitHub API path segment.
+ * encodeURIComponent() over the whole slug produces "owner%2Fname", which
+ * GitHub's contents endpoint rejects with 404 — encode each part separately.
+ * @param {string} repo — "owner/name"
+ * @returns {string}
+ */
+export function encodeRepoSlug(repo) {
+  const parts = String(repo).split('/');
+  const valid = parts.length === 2 && parts.every((p) => /^[\w.-]+$/.test(p));
+  if (!valid) {
+    throw new Error(`Invalid repository slug: ${String(repo).slice(0, 120)}`);
+  }
+  return `${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`;
+}
+
+/**
  * Fetch a file's content from a GitHub repository at a given ref.
  * Public repos are readable without authentication (rate-limited).
  * @param {string} repo — "owner/name"
@@ -41,7 +57,7 @@ export async function sha256Hex(input) {
  * @returns {Promise<{ content: string, sha: string }>}
  */
 export async function fetchGitHubFile(repo, path, ref) {
-  const url = `https://api.github.com/repos/${encodeURIComponent(repo)}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`;
+  const url = `https://api.github.com/repos/${encodeRepoSlug(repo)}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`;
   const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
   if (!res.ok) {
     throw new Error(`GitHub API ${res.status} for ${path}@${ref}: ${await res.text().catch(() => '')}`);
