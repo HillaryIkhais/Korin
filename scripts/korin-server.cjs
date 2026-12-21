@@ -347,6 +347,44 @@ async function deployEscrow() {
 // Actions
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// GitHub-native verification — baseline and PR head come from GitHub
+// ---------------------------------------------------------------------------
+
+/** Fetch the acceptance baseline (workflow + pinned tests) from GitHub at a ref. */
+async function fetchGitHubBaseline(repo, workflowPath, testPaths, ref) {
+  const { fetchGitHubFile } = await import(
+    pathToFileURL(path.join(ROOT, 'src', 'ci-verifier.js')).href
+  )
+  const files = []
+  files.push({ path: workflowPath, content: (await fetchGitHubFile(repo, workflowPath, ref)).content })
+  for (const p of testPaths) {
+    let content
+    try {
+      content = (await fetchGitHubFile(repo, p, ref)).content
+    } catch {
+      content = '[FILE NOT FOUND]'
+    }
+    files.push({ path: p, content })
+  }
+  return files
+}
+
+const GITHUB_SHA_RE = /^[0-9a-f]{40}$/
+const GITHUB_REPO_RE = /^[\w.-]+\/[\w.-]+$/
+const PR_URL_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/
+
+async function githubApi(urlPath, token) {
+  const res = await fetch(`https://api.github.com${urlPath}`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${urlPath}`)
+  return res.json()
+}
+
 const ACTIONS = {
   /**
    * Fund the job. The employer pins the acceptance workflow hash of the
@@ -407,6 +445,82 @@ const ACTIONS = {
       testPaths,
       baseCommit: base.sha,
       workflowId: workflowPath,
+    }
+  },
+
+  /**
+   * Fund a job whose baseline is pinned from GITHUB (repo + baseCommit),
+   * not from the local fixture: workflow AND acceptance test bundle fetched
+   * server-side at baseCommit. Nothing comes from the request body.
+   */
+  async fundJobGitHub({ repo, workflowFile, acceptanceTests, baseCommit }) {
+    const { ethers } = require('ethers')
+    if (typeof repo !== 'string' || !GITHUB_REPO_RE.test(repo)) {
+      throw new Error('repo must be "owner/name"')
+    }
+    if (typeof baseCommit !== 'string' || !GITHUB_SHA_RE.test(baseCommit)) {
+      throw new Error('baseCommit must be a 40-char commit SHA')
+    }
+    const workflowPath = typeof workflowFile === 'string' && workflowFile ? workflowFile : '.github/workflows/acceptance.yml'
+    const testPaths = Array.isArray(acceptanceTests) ? acceptanceTests : []
+    if (testPaths.length === 0 || testPaths.some((p) => typeof p !== 'string' || !p || p.includes('..'))) {
+      throw new Error('acceptanceTests must list at least one test file path')
+    }
+
+    const baselineFiles = await fetchGitHubBaseline(repo, workflowPath, testPaths, baseCommit)
+    if (baselineFiles.slice(1).some((f) => f.content === '[FILE NOT FOUND]')) {
+      throw new Error('pinned acceptance test file missing at baseCommit — refusing to fund')
+    }
+    const baselineHash = baselineHashOf(baselineFiles)
+
+    const tx = await state.escrow.connect(state.signers.employer).fundJob(
+      state.addresses.agent,
+      state.addresses.evaluator,
+      JOB_AMOUNT,
+      toBytes32(baselineHash),
+      shaToBytes32(baseCommit),
+      0,
+      { value: JOB_AMOUNT }
+    )
+    const receipt = await tx.wait()
+    state.jobId = Number(await state.escrow.nextJobId()) - 1
+    state.pinnedGitHub = {
+      repo,
+      workflowId: workflowPath,
+      testPaths,
+      baseCommit,
+      baselineHash,
+      workflowOnlyHash: sha256(baselineFiles[0].content),
+      testsHash: baselineHashOf(baselineFiles.slice(1)),
+      createdAt: Date.now(),
+    }
+    // Keep the fixture pin in sync so the UI's pinned-hash display is truthful.
+    state.pinned = {
+      workflowHash: baselineHash,
+      workflowOnlyHash: state.pinnedGitHub.workflowOnlyHash,
+      testsHash: state.pinnedGitHub.testsHash,
+      baselineHash,
+      baseCommit,
+      workflowId: workflowPath,
+      testPaths,
+      acceptanceTests: testPaths.join('\n'),
+      baseSubject: `github:${repo}@${baseCommit.slice(0, 12)}`,
+      createdAt: Date.now(),
+    }
+
+    log(
+      `funded job #${state.jobId} from GitHub — baseline ${baselineHash.slice(0, 16)}… ` +
+        `(workflow + ${testPaths.length} test files) @ ${repo}@${baseCommit.slice(0, 12)}`,
+      'tx'
+    )
+    return {
+      txHash: receipt.hash,
+      blockNumber: receipt.blockNumber,
+      jobId: state.jobId,
+      baselineHash,
+      repo,
+      baseCommit,
+      testPaths,
     }
   },
 
@@ -534,6 +648,203 @@ const ACTIONS = {
             blockNumber: settlement.blockNumber,
           }
         : null,
+    }
+  },
+
+  /**
+   * Verify a real GitHub pull request against the funded GitHub baseline:
+   * observe workflow + test bundle at the PR head, run the pinned tests in
+   * the Docker sandbox, settle on-chain, and post the verdict onto the PR
+   * (commit status now; App check-run when configured).
+   */
+  async verifyPr({ prUrl }) {
+    const { ethers } = require('ethers')
+    if (!state.pinnedGitHub) throw new Error('fund a GitHub baseline first (fundJobGitHub)')
+    const match = typeof prUrl === 'string' ? PR_URL_RE.exec(prUrl) : null
+    if (!match) throw new Error('prUrl must be https://github.com/owner/name/pull/N')
+    const repo = `${match[1]}/${match[2]}`
+    const prNumber = Number(match[3])
+    if (repo !== state.pinnedGitHub.repo) {
+      throw new Error(`PR is on ${repo} but the job pinned ${state.pinnedGitHub.repo}`)
+    }
+
+    const checks = await import(pathToFileURL(path.join(ROOT, 'src', 'github-checks.js')).href)
+    const { encodeRepoSlug } = await import(pathToFileURL(path.join(ROOT, 'src', 'ci-verifier.js')).href)
+    const token = checks.resolveGithubToken()
+    const pr = await githubApi(`/repos/${encodeRepoSlug(repo)}/pulls/${prNumber}`, token)
+    const headSha = pr.head && pr.head.sha
+    if (typeof headSha !== 'string' || !GITHUB_SHA_RE.test(headSha)) {
+      throw new Error('could not resolve a 40-char head SHA for this PR')
+    }
+
+    log(`verifying PR #${prNumber} — head ${headSha.slice(0, 12)}… “${String(pr.title).slice(0, 60)}”`, 'info')
+
+    // 1. Observe the baseline AT THE PR HEAD with the funding-time scheme.
+    const observed = await fetchGitHubBaseline(
+      repo,
+      state.pinnedGitHub.workflowId,
+      state.pinnedGitHub.testPaths,
+      headSha
+    )
+    const observedHash = baselineHashOf(observed)
+    const workflowOnlyObserved = sha256(observed[0].content)
+    const testsObserved = baselineHashOf(observed.slice(1))
+    const workflowTampered = observedHash !== state.pinnedGitHub.baselineHash
+    const workflowOnlyTampered = workflowOnlyObserved !== state.pinnedGitHub.workflowOnlyHash
+    const testsTampered = testsObserved !== state.pinnedGitHub.testsHash
+
+    // 2. Run the pinned tests in the Docker sandbox (clone + checkout + run).
+    const { runAcceptanceTests } = await import(
+      pathToFileURL(path.join(ROOT, 'src', 'ci-runner.js')).href
+    )
+    let ci
+    try {
+      ci = await runAcceptanceTests(
+        `https://github.com/${repo}.git`,
+        headSha,
+        state.pinnedGitHub.testPaths
+      )
+    } catch (err) {
+      // Fail closed: sandbox/validation errors never become a pass.
+      ci = {
+        passed: false,
+        testsRun: 0,
+        testsPassed: 0,
+        testsFailed: state.pinnedGitHub.testPaths.length,
+        results: [],
+        log: `SANDBOX REFUSED — ${err.message}`,
+        sandboxed: false,
+      }
+    }
+
+    const passed = !workflowTampered && Boolean(ci.passed) && ci.testsRun > 0
+    const decisionReason = passed
+      ? `Baseline matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${headSha.slice(0, 12)}.`
+      : workflowOnlyTampered
+        ? 'Acceptance workflow was modified after funding; payment refused.'
+        : testsTampered
+          ? 'Acceptance test file was modified after funding (weakened or deleted); payment refused.'
+          : `Acceptance tests did not pass (${ci.testsPassed}/${ci.testsRun}); payment refused.`
+
+    // 3. On-chain: submit the PR head as the agent's work, then settle.
+    let settlement = null
+    let submitted = false
+    if (state.jobId) {
+      const job = await state.escrow.getJob(state.jobId)
+      const status = Number(job.status)
+      if (status === 0) {
+        const stx = await state.escrow.connect(state.signers.agent).submitCommit(
+          state.jobId,
+          shaToBytes32(headSha),
+          pr.html_url
+        )
+        await stx.wait()
+        submitted = true
+        log(`agent submitted PR #${prNumber} head ${headSha.slice(0, 12)}…`, 'tx')
+      }
+      if (status === 0 || status === 1) {
+        const contract = state.escrow.connect(state.signers.evaluator)
+        const args = [state.jobId, toBytes32(observedHash), BigInt(ci.testsPassed), BigInt(ci.testsRun)]
+        let simulatedReason = null
+        try {
+          await contract.recordVerdictAndSettle.staticCall(...args)
+        } catch (err) {
+          simulatedReason = extractRevertReason(err)
+        }
+        if (simulatedReason) {
+          try {
+            const tx = await contract.recordVerdictAndSettle(...args, { gasLimit: 500000n })
+            await tx.wait()
+          } catch {
+            // expected: the chain enforces the refusal
+          }
+          settlement = { ok: false, error: simulatedReason, onchainReverted: true }
+          log(`PAYMENT REFUSED — ${simulatedReason}`, 'revert')
+        } else {
+          const tx = await contract.recordVerdictAndSettle(...args)
+          const receipt = await tx.wait()
+          settlement = { ok: true, txHash: receipt.hash, blockNumber: receipt.blockNumber }
+          state.settlementTxHash = receipt.hash
+          log(`PAYMENT RELEASED — tx ${receipt.hash}`, 'tx')
+        }
+      } else {
+        settlement = { ok: false, error: 'job already settled', skipped: true }
+      }
+    }
+
+    // 4. Post the verdict onto the PR itself.
+    const description = passed
+      ? `KORIN: ${ci.testsPassed}/${ci.testsRun} acceptance tests passed in sandbox`
+      : workflowOnlyTampered
+        ? 'KORIN: REFUSED — acceptance workflow modified after funding'
+        : testsTampered
+          ? 'KORIN: REFUSED — acceptance test file weakened after funding'
+          : `KORIN: REFUSED — ${ci.testsPassed}/${ci.testsRun} acceptance tests passed`
+    const post = await checks.postVerdict({
+      repo,
+      sha: headSha,
+      passed,
+      description,
+      targetUrl: 'https://github.com/HillaryIkhais/Korin/issues/1',
+      summary:
+        `### KORIN acceptance verification\n\n` +
+        `- **PR:** #${prNumber} ${pr.title}\n` +
+        `- **head:** \`${headSha}\`\n` +
+        `- **pinned baseline:** \`${state.pinnedGitHub.baselineHash}\`\n` +
+        `- **observed at head:** \`${observedHash}\`\n` +
+        `- workflow modified: **${workflowOnlyTampered}** · test bundle modified: **${testsTampered}**\n` +
+        `- tests: **${ci.testsPassed}/${ci.testsRun}** passed (Docker sandbox, network=none)\n\n` +
+        `**${decisionReason}**\n\n` +
+        '```\n' + String(ci.log || '').slice(0, 3000) + '\n```',
+    })
+    log(
+      post.posted
+        ? `verdict posted to PR #${prNumber} (${post.results.map((r) => r.backend || 'status').join(', ')})`
+        : `verdict computed but NOT posted: ${post.results.map((r) => r.reason).join('; ')}`,
+      post.posted ? 'info' : 'revert'
+    )
+
+    state.lastPrVerification = {
+      prNumber,
+      prTitle: pr.title,
+      prUrl: pr.html_url,
+      headSha,
+      passed,
+      verdict: passed ? 'RELEASE_PAYMENT' : 'REFUSE_PAYMENT',
+      decisionReason,
+      baselineHash: state.pinnedGitHub.baselineHash,
+      observedHash,
+      workflowOnlyTampered,
+      testsTampered,
+      testsRun: ci.testsRun,
+      testsPassed: ci.testsPassed,
+      sandboxed: ci.sandboxed !== false,
+      settlement,
+      github: post,
+      verifiedAt: Date.now(),
+    }
+
+    return {
+      prNumber,
+      prTitle: pr.title,
+      prUrl: pr.html_url,
+      headSha,
+      submitted,
+      workflowTampered,
+      workflowOnlyTampered,
+      testsTampered,
+      sandboxed: ci.sandboxed !== false,
+      testsRun: ci.testsRun,
+      testsPassed: ci.testsPassed,
+      testsFailed: ci.testsFailed,
+      passed,
+      verdict: passed ? 'RELEASE_PAYMENT' : 'REFUSE_PAYMENT',
+      decisionReason,
+      baselineHash: state.pinnedGitHub.baselineHash,
+      observedHash,
+      settlement,
+      github: post,
+      ciLog: ci.log,
     }
   },
 
@@ -672,6 +983,8 @@ async function readState() {
     ),
     job,
     pinned: state.pinned,
+    pinnedGitHub: state.pinnedGitHub || null,
+    lastPrVerification: state.lastPrVerification || null,
     receipt,
     agentBalance: ethers.formatEther(agentBalance),
     employerBalance: ethers.formatEther(employerBalance),
