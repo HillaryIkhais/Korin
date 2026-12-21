@@ -454,7 +454,7 @@ function renderPrResult(r) {
   const settlement = r.settlement?.ok
     ? `Settlement tx <code>${esc(r.settlement.txHash.slice(0, 20))}…</code> (block ${r.settlement.blockNumber})`
     : r.settlement?.onchainReverted
-      ? `Onchain rejected it: <code>${esc(r.settlement.error)}</code>`
+      ? `Onchain guard rejected it — the contract compares the whole pinned baseline, so its string is coarse: <code>${esc(r.settlement.error)}</code>`
       : esc(r.settlement?.error || 'not settled')
 
   el.prResult.innerHTML = `
