@@ -50,7 +50,13 @@ export function encodeRepoSlug(repo) {
 
 /**
  * Fetch a file's content from a GitHub repository at a given ref.
- * Public repos are readable without authentication (rate-limited).
+ * Public repos are readable without authentication.
+ *
+ * NOTE: this is the BROWSER path (src/main.js). It deliberately holds no
+ * token — an unauthenticated read is 60/hour per IP, which is why the local
+ * demo stack pins baselines server-side (scripts/korin-server.cjs) instead
+ * of from the page. Node-side readers authenticate via github-token.js.
+ *
  * @param {string} repo — "owner/name"
  * @param {string} path — file path, e.g. ".github/workflows/acceptance.yml"
  * @param {string} ref — branch, tag, or commit SHA

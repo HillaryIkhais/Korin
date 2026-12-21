@@ -256,6 +256,39 @@ export async function runTestsInSandbox(workDir, testPaths, options = {}) {
  */
 
 /**
+ * Run a git command with bounded retries.
+ *
+ * Shallow/blobless fetches over flaky networks fail with "early EOF" /
+ * ETIMEDOUT well before the timeout — retrying a couple of times turns a
+ * false refusal into a real verdict. Still argument-array, no shell.
+ *
+ * @param {string[]} args
+ * @param {Object} [opts]
+ * @param {number} [opts.timeout]
+ * @param {{ log: string }} [opts.log] — result object to append attempts to
+ * @param {number} [opts.attempts]
+ */
+function gitWithRetry(args, opts = {}) {
+  const attempts = opts.attempts || 3;
+  let lastErr;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return execFileSync('git', args, { stdio: 'pipe', timeout: opts.timeout || 120000 });
+    } catch (err) {
+      lastErr = err;
+      const transient =
+        err.code === 'ETIMEDOUT' ||
+        /early EOF|disconnect|RPC failed|index-pack|fatal: the remote end/i.test(String(err.stderr || ''));
+      if (!transient || i === attempts) break;
+      if (opts.log) {
+        opts.log.log += `[${new Date().toISOString()}] git ${args[0]} attempt ${i} failed (${err.code || 'error'}) — retrying\n`;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+/**
  * Run acceptance tests against a specific commit.
  *
  * Host side: git clone/fetch/checkout only (validated args, execFileSync).
@@ -288,22 +321,35 @@ export async function runAcceptanceTests(repoUrl, commitSha, acceptanceTests = [
   };
 
   try {
-    // Clone the repository (shallow, single branch) — argument array, no shell.
-    result.log += `[${new Date().toISOString()}] Cloning ${repoUrl}...\n`;
-    execFileSync('git', ['clone', '--depth', '1', repoUrl, worktreeDir], {
+    // Clone the repository — argument array, no shell.
+    //
+    // PERFORMANCE/RELIABILITY: the repo tree carries a tracked ~23 MB video,
+    // and a full clone repeatedly died with "early EOF" mid-transfer. A
+    // blobless (`--filter=blob:none`) clone transfers commits + trees only,
+    // and sparse checkout then limits blob downloads to the code and tests
+    // the suite actually reads (~1 MB instead of 23 MB). Root files such as
+    // package.json are kept — `type: module` is required for ESM imports.
+    result.log += `[${new Date().toISOString()}] Cloning ${repoUrl} (blobless, sparse)...\n`;
+    gitWithRetry(['clone', '--filter=blob:none', '--sparse', repoUrl, worktreeDir], {
+      timeout: 180000,
+      log: result,
+    });
+
+    // Restrict the working tree to source + tests (root files stay included).
+    execFileSync('git', ['-C', worktreeDir, 'sparse-checkout', 'set', 'src', 'tests'], {
       stdio: 'pipe',
-      timeout: 120000,
+      timeout: 30000,
     });
 
     // Fetch and checkout the exact commit
     result.log += `[${new Date().toISOString()}] Checking out ${commitSha}...\n`;
-    execFileSync('git', ['-C', worktreeDir, 'fetch', 'origin', commitSha], {
-      stdio: 'pipe',
-      timeout: 120000,
+    gitWithRetry(['-C', worktreeDir, 'fetch', '--filter=blob:none', 'origin', commitSha], {
+      timeout: 180000,
+      log: result,
     });
     execFileSync('git', ['-C', worktreeDir, 'checkout', commitSha], {
       stdio: 'pipe',
-      timeout: 30000,
+      timeout: 120000,
     });
 
     // Verify working tree is clean at the exact commit (no uncommitted changes)

@@ -12,37 +12,26 @@
  *      GITHUB_APP_INSTALLATION_ID to enable the output panel with the full
  *      evidence summary.
  *
- * Token resolution for the status backend:
- *   GITHUB_TOKEN env var, else `git credential fill` (local-demo convenience:
- *      the same stored credential `git push` already uses).
+ * Token resolution for the status backend lives in github-token.js
+ * (GITHUB_TOKEN env var, then the stored git credential) so every GitHub
+ * call in KORIN authenticates the same way.
  *
  * Every post is honest: failures to post are reported as `posted: false`
  * with the reason — never silently swallowed, never faked.
  */
 
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createSign } from 'node:crypto'
 import { encodeRepoSlug } from './ci-verifier.js'
 
+// Token resolution lives in github-token.js so every GitHub read (file
+// fetches, status posts, PR lookups) authenticates the same way — the
+// unauthenticated rate limit is only 60 calls/hour.
+export { resolveGithubToken } from './github-token.js'
+import { resolveGithubToken } from './github-token.js'
+
 const API = 'https://api.github.com'
 const CONTEXT = 'korin/acceptance'
-
-/** Resolve a GitHub token: env first, then the stored git credential. */
-export function resolveGithubToken() {
-  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN
-  try {
-    const out = execFileSync('git', ['credential', 'fill'], {
-      input: 'protocol=https\nhost=github.com\n\n',
-      encoding: 'utf8',
-      timeout: 5000,
-    })
-    const match = out.match(/^password=(.+)$/m)
-    return match ? match[1].trim() : null
-  } catch {
-    return null
-  }
-}
 
 /**
  * Post the acceptance verdict as a commit status (the PR check row).

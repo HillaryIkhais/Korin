@@ -274,12 +274,17 @@ function renderEscrow() {
 }
 
 function renderVerdict(v) {
+  // Three distinct refusals — do not collapse them into one banner. A
+  // weakened test file is NOT a modified workflow, and saying so would be
+  // a false claim on screen.
   const tampered = v.workflowTampered
-  const banner = tampered
+  const banner = v.workflowOnlyTampered
     ? `<div class="banner danger"><b>PAYMENT REFUSED — WORKFLOW_TAMPERED.</b> The acceptance workflow at the submitted commit does not match the pinned hash.</div>`
-    : v.testsFailed > 0
-      ? `<div class="banner danger"><b>PAYMENT REFUSED — CI FAILED.</b> ${v.testsFailed} of ${v.testsRun} acceptance tests failed.</div>`
-      : `<div class="banner success"><b>PAYMENT RELEASED.</b> Workflow hash matches and all ${v.testsRun} acceptance tests passed.</div>`
+    : v.testsTampered
+      ? `<div class="banner danger"><b>PAYMENT REFUSED — TESTS_TAMPERED.</b> An acceptance test file was changed after funding — the suite that would judge this work is not the one the employer pinned.</div>`
+      : v.testsFailed > 0
+        ? `<div class="banner danger"><b>PAYMENT REFUSED — CI FAILED.</b> ${v.testsFailed} of ${v.testsRun} acceptance tests failed.</div>`
+        : `<div class="banner success"><b>PAYMENT RELEASED.</b> Baseline matches the pinned hash and all ${v.testsRun} acceptance tests passed.</div>`
 
   el.verdictBox.innerHTML = `
     ${banner}

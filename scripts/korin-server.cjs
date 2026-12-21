@@ -605,7 +605,15 @@ const ACTIONS = {
         error: simulatedReason,
         onchainReverted: !mined,
       }
-      log(`PAYMENT REFUSED — ${simulatedReason}`, 'revert')
+      // The contract's require() carries one coarse string for any baseline
+      // mismatch. Say on the log WHICH part actually changed, so a reader
+      // never believes the workflow was edited when only a test was.
+      const cause = workflowOnlyTampered
+        ? 'acceptance workflow modified'
+        : testsTampered
+          ? 'acceptance test file modified'
+          : 'baseline matches; tests failed'
+      log(`PAYMENT REFUSED — ${simulatedReason} [cause: ${cause}]`, 'revert')
     } else {
       const tx = await contract.recordVerdictAndSettle(...args)
       const receipt = await tx.wait()
@@ -759,7 +767,12 @@ const ACTIONS = {
             // expected: the chain enforces the refusal
           }
           settlement = { ok: false, error: simulatedReason, onchainReverted: true }
-          log(`PAYMENT REFUSED — ${simulatedReason}`, 'revert')
+          const cause = workflowOnlyTampered
+            ? 'acceptance workflow modified'
+            : testsTampered
+              ? 'acceptance test file modified'
+              : 'baseline matches; tests failed'
+          log(`PAYMENT REFUSED — ${simulatedReason} [cause: ${cause}]`, 'revert')
         } else {
           const tx = await contract.recordVerdictAndSettle(...args)
           const receipt = await tx.wait()

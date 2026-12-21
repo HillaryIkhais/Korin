@@ -15,6 +15,7 @@
  */
 
 import { runAcceptanceTests } from './ci-runner.js'
+import { githubHeaders } from './github-token.js'
 
 const GITHUB_API = 'https://api.github.com'
 
@@ -104,7 +105,7 @@ export function encodeRepoSlug(repo) {
  */
 export async function fetchGitHubFile(repo, path, ref) {
   const url = `${GITHUB_API}/repos/${encodeRepoSlug(repo)}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`
-  const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } })
+  const res = await fetch(url, { headers: githubHeaders() })
   if (!res.ok) {
     throw new Error(`GitHub API ${res.status} for ${path}@${ref}: ${await res.text().catch(() => '')}`)
   }
@@ -124,7 +125,7 @@ export async function fetchGitHubFile(repo, path, ref) {
  */
 export async function fetchGitHubActionsRuns(repo, limit = 10) {
   const url = `${GITHUB_API}/repos/${encodeRepoSlug(repo)}/actions/runs?per_page=${limit}`
-  const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } })
+  const res = await fetch(url, { headers: githubHeaders() })
   if (!res.ok) {
     throw new Error(`GitHub Actions API ${res.status}: ${await res.text().catch(() => '')}`)
   }
