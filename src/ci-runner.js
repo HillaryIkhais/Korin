@@ -26,6 +26,7 @@
 
 import { execFileSync } from 'child_process';
 import { mkdtemp, rm, access } from 'fs/promises';
+import { existsSync } from 'fs';
 import { join, resolve, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 
@@ -98,9 +99,44 @@ function resolveInside(baseDir, testPath) {
 // Docker helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Locate the Docker CLI: PATH first, then the standard install locations
+ * (Docker Desktop for macOS does not put its CLI on the default PATH).
+ * @returns {string|null}
+ */
+function resolveDockerBin() {
+  if (dockerBin) return dockerBin;
+  const candidates = [
+    process.env.KORIN_DOCKER_BIN,
+    'docker',
+    '/Applications/Docker.app/Contents/Resources/bin/docker',
+    '/usr/local/bin/docker',
+    '/opt/homebrew/bin/docker',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (candidate !== 'docker' && !existsSync(candidate)) continue;
+    try {
+      execFileSync(candidate, ['version', '--format', '{{.Server.Version}}'], {
+        stdio: 'pipe',
+        timeout: 10000,
+      });
+      dockerBin = candidate;
+      return dockerBin;
+    } catch {
+      // not this one — try the next candidate
+    }
+  }
+  return null;
+}
+let dockerBin = null;
+
 /** Run a Docker CLI command with an argument array (never a shell string). */
 function docker(args, options = {}) {
-  return execFileSync('docker', args, {
+  const bin = resolveDockerBin();
+  if (!bin) {
+    throw new Error('docker CLI not found on PATH or in standard install locations');
+  }
+  return execFileSync(bin, args, {
     stdio: 'pipe',
     encoding: 'utf8',
     ...options,
@@ -112,6 +148,9 @@ function docker(args, options = {}) {
  * @returns {{ ok: boolean, reason?: string }}
  */
 export function sandboxAvailable() {
+  if (!resolveDockerBin()) {
+    return { ok: false, reason: 'docker CLI not found on PATH or in standard install locations' };
+  }
   try {
     docker(['version', '--format', '{{.Server.Version}}'], { timeout: 10000 });
     return { ok: true };
