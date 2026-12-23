@@ -187,7 +187,10 @@ async function api(path, options = {}) {
   const res = await fetch(url, {
     method: options.method || (payload ? 'POST' : 'GET'),
     headers: { 'Content-Type': 'application/json', ...options.headers },
-    body: payload,
+    // Action calls send the merged payload (action name + fields). Reads that
+    // still need a body — verifyReceipt posts the receipt to check — must send
+    // the caller's body verbatim, or the server receives an empty request.
+    body: isRead ? options.body : payload,
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }))
@@ -308,6 +311,11 @@ function renderReceipt() {
     el.receiptBox.innerHTML = '<div class="empty-state">No acceptance receipt yet.</div>'
     return
   }
+  // The signed receipt carries a real secp256k1 signature from the evaluator.
+  // Show it so the judge can see exactly what "Verify receipt signature" checks.
+  const signatureMetric = r.signature
+    ? `<div class="metric"><div class="metric-label">ECDSA signature</div><div class="metric-value hash">${esc(r.signature.slice(0, 20))}…</div></div>`
+    : ''
   el.receiptBox.innerHTML = `
     <div class="banner ${r.decision === 'RELEASE_PAYMENT' ? 'success' : 'warning'}\">
       <b>Acceptance receipt</b> — ${esc(r.decision)}
@@ -315,7 +323,9 @@ function renderReceipt() {
     <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));gap:12px">
       <div class="metric"><div class="metric-label">Receipt hash</div><div class="metric-value hash">${esc(r.receiptHash?.slice(0, 16))}…</div></div>
       <div class="metric"><div class="metric-label">Decision</div><div class="metric-value ${r.decision === 'RELEASE_PAYMENT' ? 'safe' : 'danger'}\">${esc(r.decision)}</div></div>
+      ${signatureMetric}
     </div>
+    ${r.signature ? '<div class="tiny muted">Signed by the registered evaluator · schema korin.acceptance-receipt.v1 — verify it with the button below.</div>' : ''}
   `
 }
 
@@ -398,6 +408,9 @@ async function fundJob() {
     }
 
     el.pinnedHash.textContent = `Pinned: ${result.workflowHash.slice(0, 16)}…`
+    // A new mandate has no acceptance receipt yet — without this the PREVIOUS
+    // job's receipt would stay on screen next to the new job's verdict.
+    state.receipt = null
     log('tx', `Mandate funded · workflow hash pinned: ${result.workflowHash.slice(0, 16)}…`)
     toast('Mandate funded — workflow hash pinned', 'success')
     if (DEMO_MODE) {
@@ -434,6 +447,8 @@ async function fundJobGitHub() {
       body: JSON.stringify({ repo, workflowFile, acceptanceTests: tests, baseCommit }),
     })
     el.pinnedHash.textContent = `Pinned: ${result.baselineHash.slice(0, 16)}…`
+    // New mandate → the old job's receipt must not survive into this run.
+    state.receipt = null
     log('tx', `GitHub baseline pinned · ${result.baselineHash.slice(0, 16)}… (${tests.length} test files @ ${baseCommit.slice(0, 12)})`)
     toast('Baseline pinned from GitHub', 'success')
     el.prResult.innerHTML = `<div class="banner success">Baseline pinned onchain at <code>${esc(baseCommit.slice(0, 12))}</code> — hash <code>${esc(result.baselineHash.slice(0, 24))}…</code></div>`
@@ -482,6 +497,9 @@ async function verifyPr() {
   try {
     const r = await api('/verifyPr', { method: 'POST', body: JSON.stringify({ prUrl }) })
     renderPrResult(r)
+    // A released PR carries a signed acceptance receipt — store it so the
+    // receipt panel and "Verify receipt signature" work after a PR run too.
+    state.receipt = r.receipt || null
     log(r.passed ? 'tx' : 'revert', `PR #${r.prNumber}: ${r.verdict} — ${r.decisionReason}`)
     toast(r.passed ? 'Payment released' : 'Payment refused', r.passed ? 'success' : 'warning')
     await refreshState()

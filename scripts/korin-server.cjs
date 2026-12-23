@@ -53,6 +53,10 @@ const state = {
   jobId: 0,
   pinned: null, // { workflowHash, baseCommit, workflowId }
   settlementTxHash: null,
+  // The signed acceptance receipt for the current job (set on RELEASE by the
+  // evaluator key). The server owns it — it is the signer — and readState
+  // serves it to the UI, so a page reload still shows a verifiable receipt.
+  signedReceipt: null,
   log: [],
   chainInfo: null,
 }
@@ -356,18 +360,24 @@ async function fetchGitHubBaseline(repo, workflowPath, testPaths, ref) {
   const { fetchGitHubFile } = await import(
     pathToFileURL(path.join(ROOT, 'src', 'ci-verifier.js')).href
   )
-  const files = []
-  files.push({ path: workflowPath, content: (await fetchGitHubFile(repo, workflowPath, ref)).content })
-  for (const p of testPaths) {
-    let content
-    try {
-      content = (await fetchGitHubFile(repo, p, ref)).content
-    } catch {
-      content = '[FILE NOT FOUND]'
-    }
-    files.push({ path: p, content })
-  }
-  return files
+  // Fetch in parallel: each file is an independent contents call, so one slow
+  // round-trip must not serialise the whole baseline read (a sequential read
+  // of six files has been observed to take 25s+ when GitHub stalls).
+  // Semantics are preserved exactly: a missing workflow file throws (funding
+  // refuses), a missing test file reads as [FILE NOT FOUND], and the file
+  // order — which the baseline hash depends on — is unchanged.
+  const [workflowContent, ...testContents] = await Promise.all([
+    fetchGitHubFile(repo, workflowPath, ref).then((f) => f.content),
+    ...testPaths.map((p) =>
+      fetchGitHubFile(repo, p, ref)
+        .then((f) => f.content)
+        .catch(() => '[FILE NOT FOUND]')
+    ),
+  ])
+  return [
+    { path: workflowPath, content: workflowContent },
+    ...testPaths.map((p, i) => ({ path: p, content: testContents[i] })),
+  ]
 }
 
 const GITHUB_SHA_RE = /^[0-9a-f]{40}$/
@@ -383,6 +393,53 @@ async function githubApi(urlPath, token) {
   })
   if (!res.ok) throw new Error(`GitHub API ${res.status} for ${urlPath}`)
   return res.json()
+}
+
+// ---------------------------------------------------------------------------
+// Signed acceptance receipts — the same scheme as the hosted stack
+// ---------------------------------------------------------------------------
+
+/**
+ * The local demo chain is Hardhat's dev chain: the public test mnemonic, no
+ * real value anywhere. Deriving the evaluator's key from that same mnemonic
+ * lets the demo issue a REAL ECDSA-signed acceptance receipt through the
+ * shared signing code (src/ci-verifier.js) the hosted stack uses — so the
+ * "Verify receipt signature" button verifies something genuine locally too.
+ *
+ * Fails loudly if the derived key is not the registered evaluator address:
+ * a receipt must never be signed by a key the contract does not know.
+ */
+function localEvaluatorKey() {
+  const { ethers } = require('ethers')
+  const phrase =
+    process.env.DEMO_MNEMONIC || 'test test test test test test test test test test test junk'
+  const account = ethers.HDNodeWallet.fromPhrase(phrase, undefined, "m/44'/60'/0'/0/2")
+  const registered = String(state.addresses.evaluator || '').toLowerCase()
+  if (account.address.toLowerCase() !== registered) {
+    throw new Error(
+      `local evaluator key mismatch: derived ${account.address}, registered ${state.addresses.evaluator}`
+    )
+  }
+  return account.privateKey
+}
+
+/**
+ * Build the signed acceptance receipt for a RELEASE verdict, reusing the
+ * hosted signing path so both stacks produce receipts that verify against
+ * the evaluator address.
+ *
+ * @param {Object} ciResult — the fields the receipt binds (commit, hashes, tests)
+ * @param {Object} job — { repository, githubIssueUrl, amount }
+ * @returns {Promise<Object>} the signed receipt (payload + signature + hash)
+ */
+async function buildLocalReceipt(ciResult, job) {
+  const { buildAcceptanceReceipt } = await import(
+    pathToFileURL(path.join(ROOT, 'src', 'ci-verifier.js')).href
+  )
+  return buildAcceptanceReceipt(ciResult, job, {
+    address: state.addresses.evaluator,
+    signer: { privateKey: localEvaluatorKey() },
+  })
 }
 
 const ACTIONS = {
@@ -418,6 +475,11 @@ const ACTIONS = {
     )
     const receipt = await tx.wait()
     state.jobId = Number(await state.escrow.nextJobId()) - 1
+    // A new mandate starts with no settlement: without this the previous
+    // job's tx hash would be reported as THIS job's receipt hash.
+    state.settlementTxHash = null
+    // A new mandate also invalidates the previous job's signed receipt.
+    state.signedReceipt = null
     state.pinned = {
       workflowHash, // combined baseline hash: workflow + test bundle
       workflowOnlyHash: sha256(baselineFiles[0].content),
@@ -484,6 +546,11 @@ const ACTIONS = {
     )
     const receipt = await tx.wait()
     state.jobId = Number(await state.escrow.nextJobId()) - 1
+    // New mandate → no settlement yet (see fundJob): never report the
+    // previous job's settlement hash as this job's receipt.
+    state.settlementTxHash = null
+    // A new mandate also invalidates the previous job's signed receipt.
+    state.signedReceipt = null
     state.pinnedGitHub = {
       repo,
       workflowId: workflowPath,
@@ -622,6 +689,47 @@ const ACTIONS = {
       log(`PAYMENT RELEASED — tx ${receipt.hash}`, 'tx')
     }
 
+    const decisionReason = settlement?.ok
+      ? `Baseline matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${commit.sha.slice(0, 12)}.`
+      : workflowOnlyTampered
+        ? 'Acceptance workflow was modified after funding; payment refused.'
+        : testsTampered
+          ? 'Acceptance test file was modified after funding (weakened or deleted); payment refused.'
+          : `Acceptance tests did not pass (${ci.testsPassed}/${ci.testsRun}); payment refused.`
+
+    // A RELEASE gets a signed acceptance receipt. The signature comes from the
+    // local demo chain's evaluator key (localEvaluatorKey) and is checked
+    // against the registered evaluator address before anything is signed.
+    let signedReceipt = null
+    if (settlement?.ok) {
+      signedReceipt = await buildLocalReceipt(
+        {
+          baseCommit: state.pinned.baseCommit,
+          commitHash: commit.sha,
+          prUrl: null,
+          workflowHashPinned: state.pinned.workflowHash,
+          workflowHashObserved,
+          workflowTampered,
+          testsRun: ci.testsRun,
+          testsPassed: ci.testsPassed,
+          testsFailed: ci.testsFailed,
+          failures: (ci.tests || [])
+            .filter((t) => !t.passed)
+            .map((t) => ({ name: t.name, error: t.error || null })),
+          ciLogUrl: null,
+          decision: 'RELEASE_PAYMENT',
+          decisionReason,
+          evaluatedAt: Date.now(),
+        },
+        {
+          repository: state.pinnedGitHub?.repo || 'HillaryIkhais/Korin',
+          githubIssueUrl: 'https://github.com/HillaryIkhais/Korin/issues/1',
+          amount: Number(JOB_AMOUNT),
+        }
+      )
+      state.signedReceipt = signedReceipt
+    }
+
     return {
       commitSha: commit.sha,
       commitSubject: commit.subject,
@@ -642,20 +750,11 @@ const ACTIONS = {
       workflowHashPinned: state.pinned ? state.pinned.workflowHash : null,
       commitHash: commit.sha,
       verdict: settlement?.ok ? 'RELEASE_PAYMENT' : 'REFUSE_PAYMENT',
-      decisionReason: settlement?.ok
-        ? `Baseline matches the pinned hash and all ${ci.testsRun} acceptance tests passed at ${commit.sha.slice(0, 12)}.`
-        : workflowOnlyTampered
-          ? 'Acceptance workflow was modified after funding; payment refused.'
-          : testsTampered
-            ? 'Acceptance test file was modified after funding (weakened or deleted); payment refused.'
-            : `Acceptance tests did not pass (${ci.testsPassed}/${ci.testsRun}); payment refused.`,
-      receipt: settlement?.ok
-        ? {
-            receiptHash: settlement.txHash,
-            decision: 'RELEASE_PAYMENT',
-            blockNumber: settlement.blockNumber,
-          }
-        : null,
+      decisionReason,
+      // A RELEASE carries a real, signed acceptance receipt — the same object
+      // the hosted stack issues, so "Verify receipt signature" verifies a
+      // genuine ECDSA signature from the registered evaluator.
+      receipt: signedReceipt,
     }
   },
 
@@ -817,6 +916,34 @@ const ACTIONS = {
       post.posted ? 'info' : 'revert'
     )
 
+    // A RELEASE gets a signed acceptance receipt bound to the PR head — the
+    // same signing path as the hosted stack.
+    let signedReceipt = null
+    if (settlement?.ok) {
+      signedReceipt = await buildLocalReceipt(
+        {
+          baseCommit: state.pinnedGitHub.baseCommit,
+          commitHash: headSha,
+          prUrl: pr.html_url,
+          workflowHashPinned: state.pinnedGitHub.baselineHash,
+          workflowHashObserved: observedHash,
+          workflowTampered,
+          testsRun: ci.testsRun,
+          testsPassed: ci.testsPassed,
+          testsFailed: ci.testsFailed,
+          failures: (ci.results || [])
+            .filter((r) => !r.passed)
+            .map((r) => ({ name: r.testName, error: r.error || null })),
+          ciLogUrl: null,
+          decision: 'RELEASE_PAYMENT',
+          decisionReason,
+          evaluatedAt: Date.now(),
+        },
+        { repository: repo, githubIssueUrl: null, amount: Number(JOB_AMOUNT) }
+      )
+      state.signedReceipt = signedReceipt
+    }
+
     state.lastPrVerification = {
       prNumber,
       prTitle: pr.title,
@@ -833,6 +960,7 @@ const ACTIONS = {
       testsPassed: ci.testsPassed,
       sandboxed: ci.sandboxed !== false,
       settlement,
+      receipt: signedReceipt,
       github: post,
       verifiedAt: Date.now(),
     }
@@ -856,6 +984,7 @@ const ACTIONS = {
       baselineHash: state.pinnedGitHub.baselineHash,
       observedHash,
       settlement,
+      receipt: signedReceipt,
       github: post,
       ciLog: ci.log,
     }
@@ -979,10 +1108,15 @@ async function readState() {
       commits: listCommits(),
     }
     if (Number(j.status) === 2 || Number(j.status) === 3) {
-      receipt = {
-        receiptHash: state.settlementTxHash || null,
-        decision: Number(j.status) === 2 ? 'RELEASE_PAYMENT' : 'REFUND_PAYMENT',
-      }
+      // Prefer the signed acceptance receipt: it binds the commit, the
+      // pinned/observed baseline hashes and the test counts, and carries the
+      // evaluator's ECDSA signature. The plain object is the fallback for a
+      // refund, where nothing was ever signed.
+      receipt =
+        state.signedReceipt || {
+          receiptHash: state.settlementTxHash || null,
+          decision: Number(j.status) === 2 ? 'RELEASE_PAYMENT' : 'REFUND_PAYMENT',
+        }
     }
   }
   const agentBalance = await state.provider.getBalance(state.addresses.agent)
@@ -1076,6 +1210,27 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/state') {
     try {
       return json(res, 200, await readState())
+    } catch (err) {
+      return json(res, 500, { error: err.message })
+    }
+  }
+
+  // Receipt verification — the same contract as the hosted
+  // /api/v1/verifyReceipt: recompute the receipt hash over the payload, then
+  // recover the signer from the ECDSA signature and compare it with the
+  // claimed evaluator address. The local receipt is signed by the local demo
+  // chain's evaluator key, so this verifies a real signature with no network
+  // access and no wallet.
+  if (url.pathname === '/api/verifyReceipt' && req.method === 'POST') {
+    const body = await readBody(req)
+    const receipt = body?.receipt
+    if (!receipt) return json(res, 400, { error: 'Missing receipt' })
+    try {
+      const { verifyReceipt } = await import(
+        pathToFileURL(path.join(ROOT, 'src', 'ci-verifier.js')).href
+      )
+      const valid = await verifyReceipt(receipt)
+      return json(res, 200, { valid: valid.valid, reason: valid.reason })
     } catch (err) {
       return json(res, 500, { error: err.message })
     }

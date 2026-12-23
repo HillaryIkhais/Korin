@@ -10,9 +10,11 @@ You paid for persuasive completion, not working software.
 
 ## The demo video
 
-`demo/korin-film.mp4` — ~1:56, 1920×1080. Narration is free neural TTS;
-the footage is the real local stack (real contract, real git checkout, real
-`node --test` run, real signed transactions). Captions: `demo/korin-film.srt`.
+`demo/korin-film.mp4` — ~2:10, 1920×1080. Narration is **free espeak-ng** TTS (GPL-3.0 license),
+rendered locally; the footage is the real local stack (real contract, real git
+checkout, real `node --test` run, real signed transactions, real signed
+acceptance receipts). Captions: `demo/korin-film.srt` — 26 sentence cues at
+centisecond precision.
 
 The film is honest about its chain: every frame labels the run as
 **LOCAL HARDHAT CHAIN (chainId 31337)**. The same contract is deployed on Celo
