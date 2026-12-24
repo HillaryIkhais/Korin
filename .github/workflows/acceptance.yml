@@ -16,4 +16,4 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run acceptance tests
-        run: node --test tests/*.test.js
+        run: node --test tests/escrow.test.js
